@@ -118,7 +118,81 @@ export function extractHead(
   };
 }
 
-/** 去 chrome：注释 / 脚本样式 / 导航页眉页脚 / 表单控件 / 图标 svg / 嵌入帧。 */
+/**
+ * 按 `data-copy-ignore` 摘除整棵子树（站点侧 Copy page 的同一约定，见
+ * apps/site/src/libs/docs/page-markdown.ts 的 stripCopyChrome）：docs 侧栏/搜索
+ * 弹窗/移动 TOC/页头 eyebrow 等交互 chrome 在组件根上都带这个标记，服务端
+ * `.md` 转换必须同样跳过——否则隐藏标记（kbd 提示、空态文案）会漏进正文。
+ *
+ * 平衡删除：从命中开标签起扫描同名标签深度找配对闭合（自闭合 `/>` 与 void
+ * 元素不计深度）；未闭合时删到文末——与转换器「最坏多一段噪音不会破环」的
+ * 容错假设同向（这里是删过头，同样不破环）。逐个处理、处理完重扫（标记可
+ * 任意嵌套，删除后位置前移）。
+ */
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+
+function removeDataCopyIgnoreSubtrees(html: string): string {
+  let out = html;
+  let searchFrom = 0;
+  for (;;) {
+    const attrAt = out.indexOf("data-copy-ignore", searchFrom);
+    if (attrAt === -1) return out;
+    const tagOpenAt = out.lastIndexOf("<", attrAt);
+    // 属性必须真在开标签内：tagOpenAt 之后的第一个 ">" 必须落在属性之后——
+    // 开标签若已在属性前闭合（">" 先于属性出现），属性就是正文文本，不能把
+    // 外层元素误判成标记根。
+    const openTagEndAt = tagOpenAt === -1 ? -1 : out.indexOf(">", tagOpenAt);
+    const inOpenTag = openTagEndAt !== -1 && openTagEndAt > attrAt;
+    const tagNameMatch = inOpenTag
+      ? (/^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(out.slice(tagOpenAt)) as RegExpExecArray | null)
+      : null;
+    if (!inOpenTag || !tagNameMatch) {
+      // 属性串出现在文本/注释残留里：跳过，不当标记处理。
+      searchFrom = attrAt + 16;
+      continue;
+    }
+    const tagEndAt = openTagEndAt;
+    const tag = tagNameMatch[1].toLowerCase();
+    const openTag = out.slice(tagOpenAt, tagEndAt + 1);
+    const selfClosing = /\/\s*>$/.test(openTag) || VOID_ELEMENTS.has(tag);
+    let cutEnd: number;
+    if (selfClosing) {
+      cutEnd = tagEndAt + 1;
+    } else {
+      const depthRe = new RegExp(`<(/?)${tag}(?=[\\s/>])[^>]*>`, "gi");
+      depthRe.lastIndex = tagEndAt + 1;
+      let depth = 1;
+      cutEnd = out.length;
+      let match: RegExpExecArray | null;
+      while ((match = depthRe.exec(out)) !== null) {
+        if (/\/\s*>$/.test(match[0])) continue; // 自闭合同名标签不影响深度
+        depth += match[1] === "/" ? -1 : 1;
+        if (depth === 0) {
+          cutEnd = match.index + match[0].length;
+          break;
+        }
+      }
+    }
+    out = out.slice(0, tagOpenAt) + out.slice(cutEnd);
+    searchFrom = tagOpenAt;
+  }
+}
+
+/** 去 chrome：注释 / 脚本样式 / data-copy-ignore 子树 / 导航页眉页脚 / 表单控件 / 图标 svg / 嵌入帧。 */
 export function stripChrome(html: string): string {
   let s = html;
   s = s.replace(/<!--[\s\S]*?-->/g, "");
@@ -127,6 +201,9 @@ export function stripChrome(html: string): string {
     /<(style|noscript|template|svg|canvas|video|audio|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
     "",
   );
+  // 标记子树先于 nav/表单剥离：标记内的表单控件随子树一并消失（脚本/样式已由
+  // 前两步剥掉），标记外的 nav/表单仍走原有规则，两套机制互不抢占。
+  s = removeDataCopyIgnoreSubtrees(s);
   s = s.replace(/<(header|footer|nav)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   s = s.replace(/<(select|textarea|button)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   s = s.replace(/<input\b[^>]*>/gi, "");
