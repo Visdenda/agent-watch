@@ -1,0 +1,27 @@
+{
+  "name": "agent-watch-adapter-next15",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Next.js 15 adapter contract test: the request-only hook must be wired from `middleware.ts` (Next 16's `proxy.js` is not a Next 15 convention and fails silently).",
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "start": "next start",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "next": "15.5.29",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

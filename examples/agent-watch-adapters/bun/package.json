@@ -1,0 +1,16 @@
+{
+  "name": "agent-watch-adapter-bun",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Bun adapter contract test: installs the packed tarball, serves one GET through Bun.serve + wrapFetch, asserts the probe.",
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

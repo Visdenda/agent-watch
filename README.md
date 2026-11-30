@@ -6,6 +6,12 @@ Zero-dependency helpers that make a site readable by AI agents:
 - **Markdown negotiation** (`./markdown`) — answer `Accept: text/markdown` with Markdown while
   browsers keep getting HTML.
 
+- Website: **https://visdenda.com**
+- Agent-readiness tools: **https://visdenda.com/tools**
+- Wire protocol: [PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md)
+- Migrating from 0.2–0.4: [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md)
+- Adapter matrix (Express, Fastify, Hono, Next 15/16, Workers, Bun, Deno): [examples/agent-watch-adapters](https://github.com/Visdenda/agent-watch/tree/main/examples/agent-watch-adapters)
+
 ```bash
 npm install @visdenda/agent-watch
 # pnpm add @visdenda/agent-watch
@@ -23,13 +29,38 @@ need, so a Worker never pulls in the Node adapter and vice versa:
 | -------------------------------- | -------------------------------- | -------------------------------------------------------------------- |
 | `@visdenda/agent-watch`          | `createAgentWatch` + types/tools | You want one instance and call `watch.probe()` / `watch.wrapFetch()` |
 | `@visdenda/agent-watch/workers`  | `wrapFetch`                      | Cloudflare Workers, Bun, Deno, Vercel/Netlify Edge                   |
-| `@visdenda/agent-watch/node`     | `nodeMiddleware`                 | Express, Koa, Polka, NestJS, Fastify (`req.raw`)                     |
+| `@visdenda/agent-watch/node`     | `nodeMiddleware`                 | Express, Koa, Polka, NestJS, Fastify (`request.raw` + `reply.raw`)   |
 | `@visdenda/agent-watch/hono`     | `contextMiddleware`              | Hono (any `context + next()` signature)                              |
 | `@visdenda/agent-watch/next`     | `requestMiddleware`              | Next.js middleware and other request-only hooks                      |
 | `@visdenda/agent-watch/markdown` | `markdownNegotiation`            | Markdown negotiation                                                 |
 
 Every adapter takes `{ token }` — the `vdc_...` site token, not a site id or domain. The wire field
 stays `site` (frozen by protocol v2); only the configuration key is named after what it actually is.
+
+### Version, protocol and runtime
+
+Package version and protocol version are independent: 0.5.x is package version 0.5 but speaks
+protocol `v: 2`, and the collector keeps accepting protocol 1. The wire contract is
+[PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md); the API
+renames are in [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
+
+| Package line | Protocol on the wire | Runtimes                                        | Notes                                                                                |
+| ------------ | -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 0.2.x        | 1                    | Node (`engines >=18`), Workers, Bun, Deno, edge | `initVisdenda({ site })`; five-field payload                                         |
+| 0.3.x        | 1                    | same                                            | `wrapFetch` becomes the primary name; `wrapWorkerFetch` is a deprecated alias        |
+| 0.4.x        | 2 field set, no `v`  | same                                            | Adds `ref/utm/neg/dur/country/colo` and `x-agent-watch`                              |
+| 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth` |
+
+A payload without `v` is not downgraded: the protocol is the field set, and every field 0.4.x added
+is optional, so a collector that keys on `v` and one that keys on fields both accept 0.4.x.
+`engines.node` is `>=18` in the published manifest of every line above; the package does not enforce
+a newer floor at install time.
+
+`AGENT_WATCH_MIN_VERSION` is a **server-side** constant (`0.4.0` today), not a package field. The
+hosted collector stores the last `x-agent-watch` value it saw each day, and the Traffic install
+panel flags a site whose reported version is older than that floor. 0.4.0 is the first release
+that sends protocol-2 fields and the version header; 0.5.0 adds the advisory `v: 2` field.
+A 0.2-era payload is still accepted.
 
 ## Crawler probe
 
@@ -69,6 +100,53 @@ vendor's own published data:
 
 The package sends the IP and the user agent; all matching happens on the server, so new crawlers
 and new ranges do not need a client upgrade.
+
+### Privacy: what a report contains
+
+A report is one JSON `POST` to `endpoint` (default `https://visdenda.com`). The package has no
+telemetry of its own: it sends the fields below, for the request being reported, and nothing else.
+
+**Sent**
+
+- `site` — the `vdc_...` site token.
+- `ua` — the `User-Agent`, truncated to 512 characters.
+- `path` — the request pathname. The fetch, Node, Hono and Next adapters strip the query string;
+  a manual `watch.probe({ path })` sends the string you pass (trimmed and capped at 512 characters).
+- `status` — the response status, when the adapter knows it.
+- `ip` — the first-hop client IP while `sendIp` is true (the default). `cf-connecting-ip` is
+  always trusted; `x-forwarded-for`, `x-real-ip`, `true-client-ip` and `fly-client-ip` are read
+  only with `trustProxy: true`.
+- `ref` — the raw `Referer` header, up to 1,024 characters, when present.
+- `utm` — the normalized `utm_source` value, only when there is no `Referer`.
+- `neg`, `dur`, `country`, `colo` — negotiated format, handler time, country code, edge node code.
+- `host` and `webBotAuth` — only when the incoming request carries a complete Web Bot Auth set
+  (`Signature-Agent` plus the other two headers, all within the limits), or an adapter passes them
+  explicitly: the request authority plus the three RFC 9421 signature headers.
+- Header `x-agent-watch: <package version>` on every report, and `v: 2` in the JSON body.
+
+**Not sent**
+
+- cookies or any session/auth header, `Authorization`, API keys;
+- request or response bodies, page HTML/Markdown, form fields;
+- the reported request's query string (only `utm_source` is read from it, and only when there is no
+  `Referer`). A `Referer`, when the browser sends one, travels in full — that is another site's URL,
+  so it can carry that site's query parameters;
+- any header not in the list above (`Accept-Language`, `Cookie`, `X-Forwarded-*` unless
+  `trustProxy`, and so on);
+- browser storage, user ids or client-side fingerprints. The probe is server-side and ships no
+  browser beacon.
+
+`watch.check()` is a separate call and sends only `{ site }`.
+
+**Where it goes.** The report goes to `endpoint` and nowhere else. Point it at your own collector
+and you decide retention and access. The default is Visdenda's hosted collector, which shows the
+data in your account's Traffic view and does not forward the event payload to third parties.
+Verifying crawler identity does perform outbound lookups — DNS over HTTPS for PTR/ASN answers and
+vendor-published IP-range files — and the hosted collector does not store the raw IP: the ASN
+cache key is a day-salted hash.
+
+The token is a routing key, not a read credential: anyone who has it can add hits to your
+dashboard, but cannot read your data. Revoke or rotate it to stop writes.
 
 ### The crawler list is data, not part of this package
 
@@ -220,8 +298,11 @@ Response-aware: reports on the response's `finish` event, so a 500 is not record
 The same middleware covers Koa (through `koa-connect`) and NestJS on its default Express platform
 (`app.use(...)` on the underlying instance).
 
-**Fastify** has its own lifecycle, but `req.raw` / `reply.raw` are plain Node objects, so one hook
-is enough:
+**Fastify** has its own lifecycle, but `request.raw` / `reply.raw` are plain Node objects, so one
+hook is enough. Two caveats, both measured: pass **both** `.raw` objects (the Fastify request itself
+has no `.on("finish")`), and do not report synchronously inside the hook — at `onRequest` the status
+is still the default 200. `nodeMiddleware` reports on the response `finish` event, which is what
+makes the probe carry the real 404/500:
 
 ```ts
 import { nodeMiddleware } from "@visdenda/agent-watch/node";
@@ -369,9 +450,27 @@ A CDN that answers from cache never reaches origin middleware. The edge observer
 the cache, so it sees those requests; nothing on the origin can see a cache hit, so "installed the
 Node middleware and still see nothing" is usually a caching answer, not a crawler answer.
 
-## Probe rules
+## Failure modes
 
-- `site` is the only required option. Missing it throws at init — that is a wiring error, not
+The probe is a disposable signal: a failure is dropped, never retried and never allowed to break
+the page. `onError` and `debug` are the only client-side signals; the console is the server-side
+one. The Markdown middleware has its own, smaller failure surface.
+
+| Scenario                                                                                                   | Default behavior                                                                                                               | How to observe                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Collector unreachable, DNS/TLS error, or timeout (2 s default; 50 ms–30 s)                                 | The report is aborted or dropped; the page is unaffected; no retry.                                                            | `onError({ path, error })`; `debug: true` warns once per instance; `watch.check()` returns `{ valid: false, reason: "unreachable" }`.                                                                     |
+| Collector answers non-2xx (400 invalid payload, 413 body too large, 5xx)                                   | The report is dropped; no retry.                                                                                               | `onError({ path, status })`; `debug` writes one warning; the SDK cannot see what the collector stored.                                                                                                    |
+| Token is wrong/revoked, or the site is unverified                                                          | `/v1/probe` still answers `204` and stores nothing, so the SDK sees success.                                                   | No `onError` or `debug`. `watch.check()` returns `{ valid: false, reason: "invalid" }` (the check endpoint answers `404`); `verify()` returns `false`. This is the "installed, no error, zero data" case. |
+| Daily event cap reached (2,000 free / 20,000 paid)                                                         | The server stops writing and still answers `204`; the excess events are gone. The console marks the window as a lower bound.   | Dashboard (Search → Sessions → Traffic). There is no client-side signal by design.                                                                                                                        |
+| Distinct-path cap reached (500 / 5,000)                                                                    | New paths go to the overflow bucket instead of new rows; already-seen paths keep counting.                                     | The console shows the path-overflow count; the SDK does not see a status.                                                                                                                                 |
+| Batch flush fails                                                                                          | That chunk is dropped, never retried; other chunks in the same flush still send. An isolate recycle loses the buffer.          | `onError({ path: "/v1/probe/batch", status?, error?, events })`; `watch.flush()` resolves after the attempt, not after success.                                                                           |
+| Two SDK instances (ESM + CJS in one process) or two lanes (origin probe + edge observer)                   | If both are wired, both report and nothing dedupes them; with batching, each instance has its own buffer.                      | Hit counts roughly double. `check()` cannot detect it; keep one module system and one lane per site.                                                                                                      |
+| Markdown: origin non-2xx/non-HTML, body over the 2 MB budget, read timeout (2 s default), or parse failure | The original HTML response is returned unchanged; a page never fails because of conversion.                                    | `console.warn` once per instance: `markdown conversion failed; serving HTML for this instance`; the response stays `text/html`.                                                                           |
+| Markdown: unclosed non-void `data-copy-ignore` open tag                                                    | The converter drops that subtree and everything after it from the Markdown variant; the response is still `200 text/markdown`. | Fetch the URL with `Accept: text/markdown` and inspect the tail; there is no warning.                                                                                                                     |
+
+### Probe rules
+
+- `token` is the only required option. Missing it throws at init — that is a wiring error, not
   runtime noise. Every other failure is silent by default (`onError` / `debug` make it visible).
 - `endpoint` defaults to `https://visdenda.com`; `sendIp` and `skipBrowserNavigations` default to
   `true`; `timeoutMs` defaults to 2000; `trustProxy` defaults to `false`; batching is off.

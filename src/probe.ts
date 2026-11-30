@@ -143,7 +143,8 @@ export type ProbeCheckResult =
   | { valid: true }
   | { valid: false; reason: "invalid" | "unreachable" };
 
-export type FetchHandler = (request: Request, ...args: never[]) => Response | Promise<Response>;
+/** 第一个参数是 `Request`，其余位置由运行时决定（env/ctx、server、info）；用 `any[]` 才能让调用方的箭头参数可推断。 */
+export type FetchHandler = (request: Request, ...args: any[]) => Response | Promise<Response>;
 
 export type AgentWatch = {
   /** 直接上报一个已解析的请求。 */

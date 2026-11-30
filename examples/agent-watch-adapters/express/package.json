@@ -1,0 +1,17 @@
+{
+  "name": "agent-watch-adapter-express",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Express 5 adapter contract test: installs the packed tarball, runs one GET through nodeMiddleware, asserts the probe.",
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "express": "5.3.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,10 @@
+# Installed per example (never in the pnpm workspace).
+node_modules/
+# No lockfile: the `file:` dependency points at a tarball that is repacked every run,
+# so a committed integrity hash would be stale. Top-level deps are pinned exactly.
+package-lock.json
+# Tarball produced by pack.mjs and downloaded from the workflow artifact.
+.artifacts/
+# Worker bundle / Next build output.
+dist/
+.next/

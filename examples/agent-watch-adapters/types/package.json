@@ -1,0 +1,19 @@
+{
+  "name": "agent-watch-adapter-types",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Type-level contract test: the adapter entries as a consumer would write them, checked under node16-style and bundler resolution.",
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p tsconfig.nodenext.json && tsc -p tsconfig.bundler.json && tsc -p tsconfig.workers.json"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261129.1",
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.11",
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "fastify": "5.12.8",
+    "hono": "4.13.23",
+    "typescript": "5.9.3"
+  }
+}

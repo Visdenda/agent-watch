@@ -1,10 +1,11 @@
 import { createAgentWatch, type AgentWatchConfig } from "../probe";
 import { nowMs } from "../timing";
 
+/** 可选属性带 `| undefined`：exactOptionalPropertyTypes 的消费方才能直接传框架对象。 */
 type ExpressRequest = {
   headers: Record<string, string | string[] | undefined>;
-  originalUrl?: string;
-  url?: string;
+  originalUrl?: string | undefined;
+  url?: string | undefined;
 };
 
 type ExpressResponse = {

@@ -1,0 +1,21 @@
+{
+  "name": "agent-watch-adapter-next",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Next.js 16 adapter contract test: builds a real app whose middleware calls requestMiddleware, serves one request, asserts the probe.",
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "start": "next start",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "agent-watch-adapter-hono",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Hono adapter contract test: serves one GET through contextMiddleware on @hono/node-server, asserts the probe carries the real status.",
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "hono": "4.13.23"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

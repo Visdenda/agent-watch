@@ -236,6 +236,19 @@ const BLOCK_OPEN = new Set([
   "dd",
 ]);
 
+/**
+ * 会建立跨 token 状态、且状态会吞掉后续正文的标签：自闭合写法（`<a/>`、`<pre/>`）
+ * 必须当空元素，否则状态永不回收——最坏的 `<a/>` 会把其后整篇正文吞进链接缓冲
+ * （转换结果为空），`<pre/>` 会把其后正文全变成代码块。与
+ * `removeDataCopyIgnoreSubtrees` 的自闭合口径一致（`/>` 不算深度）。
+ *
+ * 只收「悬挂即吞文」的标签：`td`/`th`/`tr` 不在此列——它们的状态只在 table 内
+ * 生效，悬挂最多让格子错位，不会把表格外的正文吞走；把它们也跳过反而会把
+ * `<td/>A</td>` 这类残片的正文挤到表外，属于另一种丢内容。
+ * void 标签与 `br`/`hr`/`img` 行为不变。
+ */
+const STATE_OPEN_TAGS = new Set(["a", "ul", "ol", "pre", "table", "blockquote"]);
+
 /** 单遍 tokenizer：块级换行 + 行内标记，保持 ul/ol/table/a 嵌套正确。 */
 export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
   const out: string[] = [];
@@ -324,6 +337,11 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
         const langMatch = /language-([\w+-]+)/.exec(parseAttrs(chunk).class ?? "");
         if (langMatch) preLang = langMatch[1];
       }
+      continue;
+    }
+
+    // 自闭合的状态型开标签是空元素：不建立状态（见 STATE_OPEN_TAGS）。
+    if (!isClose && /\/\s*>$/.test(chunk) && STATE_OPEN_TAGS.has(name)) {
       continue;
     }
 
@@ -458,6 +476,15 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
     flushPre();
   }
   if (table) flushTable();
+  // 未闭合的 `<a>`（截断的 HTML）不能把其后正文整段吞掉：剩余链接缓冲按纯文本/
+  // 链接补发，与「最坏多一段噪音、不丢正文」的容错口径一致。
+  while (linkBufs.length > 0) {
+    const buf = linkBufs.pop();
+    const href = linkHrefs.pop() ?? null;
+    if (!buf) continue;
+    const text = buf.join("").replace(/\s+/g, " ").trim();
+    if (text) emit(href ? `[${text}](${href})` : text);
+  }
 
   let md = out.join("");
   md = md

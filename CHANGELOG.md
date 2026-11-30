@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.5.5 — 2026-11-30
+
+### Docs
+
+- `PROTOCOL.md` (draft): the probe wire contract for protocols 1–2 plus the client-side
+  `Accept: text/markdown` convention, so a collector can be self-hosted. Crawler identification,
+  IP and reverse-DNS verification, verdict rules, aggregation and budgets stay server-side and are
+  documented as private.
+- `CHANGELOG.md` stops shipping inside the tarball: the 1.0 budget caps the package at 50 KB and npm
+  renders only the README. The file stays in the repository and in the public mirror.
+- `MIGRATION.md`: the 0.3/0.4 → 0.5 rename table (`initVisdenda` → `createAgentWatch`, the `site` →
+  `token` configuration key, the removed framework-named helpers) plus the reminder that the wire
+  field is still `site`. The README adds a package × protocol × runtime compatibility table, a
+  field-by-field privacy statement, and a failure-mode table (scenario → default behavior → how to
+  observe it).
+- npm rollback is documented in `docs/operations/npm-rollback.md`: `npm deprecate` plus
+  `dist-tag` moves, never `unpublish`, with the tag and Registry interactions spelled out.
+
+### Fixed
+
+- Two public type defects, both found by the new type fixture under
+  `examples/agent-watch-adapters/types/` and invisible at runtime: `nodeMiddleware` declared its
+  optional `url`/`originalUrl` as `?: string`, which rejects Node's `string | undefined` under a
+  consumer's `exactOptionalPropertyTypes` (Fastify's `request.raw` could not be passed without a
+  cast); and `FetchHandler` used `...args: never[]`, so the documented
+  `wrapFetch(config, (request, env, ctx) => env.ASSETS.fetch(request))` inferred `env` as `never`
+  and failed to type-check inside an `ExportedHandler`. The rest parameter is now `any[]` — the
+  extra positions are the runtime's, not ours — and `MIGRATION.md` stays out of the tarball (linked
+  from the README, shipped in the public mirror) so the package keeps headroom under the 50 KB cap.
+- Markdown conversion now drops whole subtrees marked `data-copy-ignore`, the same convention the
+  site-side "Copy page" action already follows. Interactive chrome that sighted readers never see —
+  the search dialog and its keyboard hints, the mobile table of contents, header eyebrow labels —
+  no longer leaks into what `markdownNegotiation` answers with, or into the `.md` rendering of the
+  same page. Removal is tag-balanced (void and self-closing elements included), and an unclosed
+  marker drops the rest of the document, which matches the converter's existing "a missing tag must
+  not break the page" tolerance. Pages without the marker convert byte-identically, and the public
+  API is unchanged.
+- Fixed the tokenizer losing everything after a self-closing stateful tag (`<a/>`, `<pre/>`,
+  `<ul/>`, `<ol/>`, `<table/>`, `<blockquote/>`) or after an unclosed `<a>`: those states were never
+  released, so the rest of the page landed in a link buffer, a code fence or a list — in the worst
+  case the conversion produced no document at all. A self-closing state tag is now an empty element,
+  and a leftover link buffer is flushed as text at the end instead of being dropped. Only tags whose
+  dangling state swallows text are covered: `td`/`th`/`tr` keep their previous behavior because
+  their state cannot escape a table.
+
 ## 0.5.4 — 2026-11-23
 
 ### Added

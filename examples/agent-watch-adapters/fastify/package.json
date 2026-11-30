@@ -1,0 +1,17 @@
+{
+  "name": "agent-watch-adapter-fastify",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Fastify adapter contract test: the req.raw/reply.raw glue in an onRequest hook, one GET through it, asserts the probe.",
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@visdenda/agent-watch": "file:../.artifacts/agent-watch.tgz",
+    "fastify": "5.12.8"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -46,7 +46,9 @@ const dryRun = passthrough.includes("--dry-run");
 execFileSync(process.execPath, [join(root, "build.mjs")], { cwd: root, stdio: "inherit" });
 
 const stage = mkdtempSync(join(tmpdir(), "agent-watch-publish-"));
-for (const entry of ["dist", "README.md", "CHANGELOG.md", "LICENSE"]) {
+// CHANGELOG.md 不进 tarball：1.0 的 tarball ≤ 50 KB 门禁里它是纯文档体积（5.7 KB gz），
+// 而 npm 页只渲染 README。变更历史留在仓库与公开镜像仓。
+for (const entry of ["dist", "README.md", "PROTOCOL.md", "LICENSE"]) {
   cpSync(join(root, entry), join(stage, entry), { recursive: true });
 }
 

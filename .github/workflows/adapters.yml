@@ -1,0 +1,116 @@
+name: Adapters
+
+# 与私有仓 .github/workflows/agent-watch-adapters.yml 同一套断言：装发布形态 tarball、
+# 发真实请求、验载荷。镜像仓也跑，是为了让「适配情况」在公开仓可复现。
+# 行按形状/运行时划，不按框架版本；上限 8 行。
+"on":
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: node examples/agent-watch-adapters/pack.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-watch-tarball
+          path: examples/agent-watch-adapters/.artifacts/agent-watch.tgz
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  types:
+    name: type contract
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-watch-tarball
+          path: examples/agent-watch-adapters/.artifacts
+      - name: Install the fixture against the tarball
+        working-directory: examples/agent-watch-adapters/types
+        run: npm install --no-package-lock --no-audit --no-fund
+      - name: Type-check every shape as a consumer
+        working-directory: examples/agent-watch-adapters/types
+        run: npm run check
+
+  adapters:
+    name: ${{ matrix.adapter }} (node ${{ matrix.node }})
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: [express, fastify, hono, next, next15, workers]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-watch-tarball
+          path: examples/agent-watch-adapters/.artifacts
+      - name: Install the tarball as a consumer
+        working-directory: examples/agent-watch-adapters/${{ matrix.adapter }}
+        run: npm install --no-package-lock --no-audit --no-fund
+      - name: Build the example
+        working-directory: examples/agent-watch-adapters/${{ matrix.adapter }}
+        run: npm run build --if-present
+      - name: Assert one probe round-trip
+        working-directory: examples/agent-watch-adapters/${{ matrix.adapter }}
+        run: npm test
+
+  runtimes:
+    name: ${{ matrix.adapter }}
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: [bun, deno]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.adapter == 'bun'
+      - uses: denoland/setup-deno@v2
+        if: matrix.adapter == 'deno'
+        with:
+          deno-version: v2.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-watch-tarball
+          path: examples/agent-watch-adapters/.artifacts
+      - name: Install the tarball as a consumer
+        working-directory: examples/agent-watch-adapters/${{ matrix.adapter }}
+        run: npm install --no-package-lock --no-audit --no-fund
+      - name: Assert one probe round-trip
+        working-directory: examples/agent-watch-adapters/${{ matrix.adapter }}
+        run: npm test
