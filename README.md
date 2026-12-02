@@ -34,8 +34,8 @@ need, so a Worker never pulls in the Node adapter and vice versa:
 | `@visdenda/agent-watch/next`     | `requestMiddleware`              | Next.js middleware and other request-only hooks                      |
 | `@visdenda/agent-watch/markdown` | `markdownNegotiation`            | Markdown negotiation                                                 |
 
-Every adapter takes `{ token }` — the `vdc_...` site token, not a site id or domain. The wire field
-stays `site` (frozen by protocol v2); only the configuration key is named after what it actually is.
+Every adapter takes `{ token }` — the `vdc_...` site token, not a site id or domain. The wire
+field is still `site`; see [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
 
 ### Version, protocol and runtime
 
@@ -79,8 +79,8 @@ reporting while you redeploy.
 
 A domain in the payload would not work: anyone could post hits for any site, and there would be
 no way to revoke a sender. A per-site token is the smallest thing that answers _which site these
-hits belong to_, is write-only, and can be rotated. The page beacon and the probe share one token,
-so one rotation (or revoke) covers both channels.
+hits belong to_, is write-only, and can be rotated. The probe token is the site's only ingest credential: one rotation (or revoke)
+stops every sender using it.
 
 ### How crawler identity is verified
 
@@ -141,9 +141,8 @@ telemetry of its own: it sends the fields below, for the request being reported,
 **Where it goes.** The report goes to `endpoint` and nowhere else. Point it at your own collector
 and you decide retention and access. The default is Visdenda's hosted collector, which shows the
 data in your account's Traffic view and does not forward the event payload to third parties.
-Verifying crawler identity does perform outbound lookups — DNS over HTTPS for PTR/ASN answers and
-vendor-published IP-range files — and the hosted collector does not store the raw IP: the ASN
-cache key is a day-salted hash.
+Verifying crawler identity does perform outbound lookups — DNS over HTTPS for PTR answers and
+vendor-published IP-range files — and the hosted collector does not store the raw IP.
 
 The token is a routing key, not a read credential: anyone who has it can add hits to your
 dashboard, but cannot read your data. Revoke or rotate it to stop writes.
@@ -187,8 +186,8 @@ directly; see **Any other stack** below.
 UI-only libraries are not a request shape: Preact, Alpine.js and htmx run in the browser, so the
 probe goes on the server that renders their HTML — Fresh for Preact SSR, Express/Rails/Django/PHP
 for an htmx or Alpine page. Svelte 5 components are the same story; SvelteKit supplies the hook. A
-fully static site has no server hook at all: the page beacon still records human traffic, and
-crawler hits need an edge observer (a pass-through Worker on every route).
+fully static site has no server hook at all: crawler hits need an edge observer (a pass-through
+Worker on every route).
 
 ### Edge observer for cached and edge-served hits
 
@@ -226,7 +225,7 @@ failure surfaces:
 
 - `trustProxy: true` — only when the site really sits behind a reverse proxy. By default
   `cf-connecting-ip` is trusted and the proxy chain is ignored, because any client can send those
-  headers and poison the ASN rollup. With it on, the probe falls back from `x-forwarded-for` to
+  headers and spoof the client IP. With it on, the probe falls back from `x-forwarded-for` to
   `x-real-ip` (nginx), `true-client-ip` and `fly-client-ip`.
 - `batch: { maxEvents: 20, flushMs: 5000 }` — off by default. A buffer is lost when the isolate is
   recycled, so batching is a cost optimisation, not correctness. Under Workers the SDK keeps the
@@ -242,7 +241,7 @@ failure surfaces:
   default on every engine — Firefox and Safari do not send Chromium client hints — while clicks
   from AI answers are reported when the referrer is a known AI host (`chatgpt.com`,
   `perplexity.ai`, `claude.ai`, …).
-- `sendIp: false` — stop reporting the client IP. It is on by default because ASN evidence needs it.
+- `sendIp: false` — stop reporting the client IP. It is on by default because crawler origin verification needs it.
 - `onError` / `debug: true` — failures are silent by default. `onError({ path, status?, error?,
   events? })` receives non-2xx responses and network/timeout errors; `debug: true` warns once and
   points at `watch.check()`. `onError` wins when both are set, and a throwing callback is ignored.
@@ -437,11 +436,11 @@ prefer a queued job over `register_shutdown_function`.
 
 ## What each setup can see
 
-| Setup                                                                                            | AI crawler hits                                                                     | Human traffic + vitals         |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------ |
-| Server probe (Next middleware, Worker, Hono, Express, own HTTP call)                             | Yes — agent, path, status, ASN checks (ASN needs an edge IP header or `trustProxy`) | No (pair with the page script) |
-| Page script only (tag manager, CMS embed)                                                        | No — bots never execute JavaScript; the block stays `na`                            | Yes                            |
-| Hosted platform with no server hooks (Webflow, Wix, Squarespace, Shopify, Ghost, Framer, Bubble) | No server hook, so no probe                                                         | Page script only               |
+| Setup                                                                                            | AI crawler hits                                                                                       | Human traffic + vitals         |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Server probe (Next middleware, Worker, Hono, Express, own HTTP call)                             | Yes — agent, path, status and IP-origin checks (origin checks need an edge IP header or `trustProxy`) | No (pair with the page script) |
+| Page script only (tag manager, CMS embed)                                                        | No — bots never execute JavaScript; the block stays `na`                                              | Yes                            |
+| Hosted platform with no server hooks (Webflow, Wix, Squarespace, Shopify, Ghost, Framer, Bubble) | No server hook, so no probe                                                                           | Page script only               |
 
 Never describe a script-only install as "you can see AI crawlers". The honest answer is a
 server-side probe; the console shows `na` with a pointer to this page until one is installed.

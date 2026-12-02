@@ -34,7 +34,7 @@ export type AgentWatchConfig = {
   token: string;
   /** 采集端 origin；缺省 https://visdenda.com。 */
   endpoint?: string;
-  /** 上报首跳客户端 IP（ASN 异常识别的前提）；默认开启。 */
+  /** 上报首跳客户端 IP（爬虫来源校验的前提）；默认开启。 */
   sendIp?: boolean;
   /** 跳过现代浏览器主动导航（Sec-Fetch 文档导航）；默认开启。 */
   skipBrowserNavigations?: boolean;
@@ -45,7 +45,7 @@ export type AgentWatchConfig = {
    * `x-real-ip` / `true-client-ip` / `fly-client-ip` 当作客户端 IP，
    * 并把 `x-forwarded-host` 当作公开 Host（Web Bot Auth 的 `@authority`）。
    * 缺省 false（只认 `cf-connecting-ip` 与原始 Host），否则任意客户端都能用请求头
-   * 伪造 IP/Host、污染 ASN 聚合与验签。Vercel / Netlify / nginx 前置属于「确实在代理之后」。
+   * 伪造 IP/Host 与来源校验。Vercel / Netlify / nginx 前置属于「确实在代理之后」。
    */
   trustProxy?: boolean;
   /** 静态回退国家码（无平台国家头的运行时）；`ProbeInput.country` 优先。 */

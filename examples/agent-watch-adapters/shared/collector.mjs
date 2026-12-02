@@ -2,7 +2,7 @@
  * Collector stub shared by every adapter example.
  *
  * One adapter test = one real request through the adapter + exactly one probe POST
- * to this server. Field names come from `packages/contracts/src/site-telemetry.ts`
+ * to this server. Field names come from `packages/contracts/src/telemetry/site-telemetry.ts`
  * (`probePayloadSchema`); `v` is the probe protocol version, which the schema lets
  * through as an extra key but the roadmap treats as the v2 boundary.
  */

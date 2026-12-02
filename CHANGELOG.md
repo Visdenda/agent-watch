@@ -15,7 +15,7 @@
   field is still `site`. The README adds a package × protocol × runtime compatibility table, a
   field-by-field privacy statement, and a failure-mode table (scenario → default behavior → how to
   observe it).
-- npm rollback is documented in `docs/operations/npm-rollback.md`: `npm deprecate` plus
+- npm rollback is documented in `docs/operations/public-distribution.md §9`: `npm deprecate` plus
   `dist-tag` moves, never `unpublish`, with the tag and Registry interactions spelled out.
 
 ### Fixed

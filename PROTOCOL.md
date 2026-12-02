@@ -6,7 +6,7 @@ Covers payload protocols 1–2.
 
 ## Scope
 
-Wire contract only. Not covered: page beacon, read APIs, MCP, post-ingest processing.
+Wire contract only. Not covered: read APIs, MCP, post-ingest processing.
 
 ## What stays private
 
