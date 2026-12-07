@@ -23,13 +23,13 @@ export type MarkdownNext = (request: Request) => Promise<Response>;
  * 最小 Cache API 结构（不引 DOM/Workers 类型）：只有 `caches.default` 存在时启用。
  * `caches.default` 与站点 CDN 缓存共用，必须用独立键（`__aw_md=1`）避免撞键。
  */
-type CacheLike = {
+export type MarkdownCacheLike = {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
 };
 
-const defaultCache = (): CacheLike | null => {
-  const caches = (globalThis as { caches?: { default?: CacheLike } }).caches;
+export const defaultMarkdownCache = (): MarkdownCacheLike | null => {
+  const caches = (globalThis as { caches?: { default?: MarkdownCacheLike } }).caches;
   return caches?.default ?? null;
 };
 
@@ -38,7 +38,7 @@ const defaultCache = (): CacheLike | null => {
  * 一份都不能存 —— 否则 TTL 内某个登录用户的正文会发给所有人。
  * `set-cookie` / `cache-control: private|no-store` / `vary: cookie|*` 都算个性化信号。
  */
-const isShareable = (origin: Response): boolean => {
+export const isShareableMarkdownSource = (origin: Response): boolean => {
   if (origin.headers.has("set-cookie")) return false;
   const cacheControl = (origin.headers.get("cache-control") ?? "").toLowerCase();
   if (cacheControl.includes("private") || cacheControl.includes("no-store")) return false;
@@ -48,30 +48,36 @@ const isShareable = (origin: Response): boolean => {
 
 /**
  * 写入缓存的副本（spec probe-v2 #13）：转换结果自带 `no-store`，Cache API 会拒存。
- * `max-age` 是 `.put()` 唯一能表达 TTL 的手段；`private` 阻止下游 CDN 存储同一份响应。
- * **必须保留 `Vary: Accept`**：命中副本会直接回给客户端，缺它的 `text/markdown`
+ * `max-age` 是 `.put()` 唯一能表达 TTL 的手段。
+ *
+ * **不能写 `private`**：Cache API 把 `Cache-Control: private` 当成“不要缓存”，
+ * `put()` 会直接失败（Miniflare 与线上同行为），缓存永远命中不了。下游 CDN 的
+ * 防护交给 **`Vary: Accept`**：命中副本会直接回给客户端，缺它的 `text/markdown`
  * 会被共享缓存按裸 URL 存下来喂给浏览器（本包审计规则判 fail 的正是这个形态）。
  * 失败静默——缓存是优化，不是正确性。
  */
-const storeInCache = async (
-  cache: CacheLike,
+export const storeMarkdownInCache = async (
+  cache: MarkdownCacheLike,
   key: string,
   response: Response,
   ttlMs: number,
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     const headers = new Headers(response.headers);
     headers.delete("set-cookie");
     headers.set("vary", mergeVary(response.headers.get("vary")));
-    headers.set("cache-control", `max-age=${Math.max(1, Math.floor(ttlMs / 1000))}, private`);
+    headers.set("cache-control", `max-age=${Math.max(1, Math.floor(ttlMs / 1000))}`);
     const stored = new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
     });
     await cache.put(new Request(key), stored);
-  } catch {
+    return true;
+  } catch (error) {
     // 缓存写入失败不影响本次响应。
+    console.error("[agent-watch] markdown cache put failed", error);
+    return false;
   }
 };
 
@@ -104,7 +110,7 @@ const pathnameOf = (url: string): string => {
 
 export const markdownNegotiation = (options?: MarkdownOptions): MarkdownHandler => {
   const resolved = resolveMarkdownOptions(options);
-  const cache = resolved.cache ? defaultCache() : null;
+  const cache = resolved.cache ? defaultMarkdownCache() : null;
   let warned = false;
 
   const handler = (async (request: Request, next: MarkdownNext): Promise<Response> => {
@@ -115,7 +121,14 @@ export const markdownNegotiation = (options?: MarkdownOptions): MarkdownHandler 
     if (cache && cacheKey) {
       try {
         const hit = await cache.match(new Request(cacheKey));
-        if (hit) return hit;
+        // 缓存副本只给内部复用；回给客户端的表示仍必须是 no-store，否则 CDN 会
+        // 把 text/markdown 按裸 URL 存下来喂给浏览器（Cache API 的 TTL 与客户端
+        // 缓存头是两件事）。
+        if (hit) {
+          const fresh = new Response(hit.body, hit);
+          fresh.headers.set("cache-control", "no-store");
+          return fresh;
+        }
       } catch {
         // 缓存读失败按未命中处理。
       }
@@ -136,8 +149,13 @@ export const markdownNegotiation = (options?: MarkdownOptions): MarkdownHandler 
     if (converted) {
       // 只缓存 200 且 origin 未声明确认个性化的响应；clone 后再改写缓存副本，
       // 返回给客户端的响应保持原样。
-      if (cache && cacheKey && converted.status === 200 && isShareable(htmlResponse)) {
-        void storeInCache(cache, cacheKey, converted.clone(), resolved.cache?.ttlMs ?? 0);
+      if (
+        cache &&
+        cacheKey &&
+        converted.status === 200 &&
+        isShareableMarkdownSource(htmlResponse)
+      ) {
+        void storeMarkdownInCache(cache, cacheKey, converted.clone(), resolved.cache?.ttlMs ?? 0);
       }
       return converted;
     }

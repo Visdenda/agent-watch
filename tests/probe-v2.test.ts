@@ -516,12 +516,14 @@ describe("probe v2 markdown cache (spec probe-v2 #13)", () => {
     expect(keys[0]).toContain("__aw_md=1");
     const stored = store.get(keys[0] as string);
     // Cache API 只认 max-age 当 TTL，private 阻止下游 CDN 存下同一份响应。
-    expect(stored?.headers.get("cache-control")).toBe("max-age=60, private");
+    expect(stored?.headers.get("cache-control")).toBe("max-age=60");
     expect(stored?.headers.get("set-cookie")).toBeNull();
     // 命中副本会直接回给客户端：缺 Vary 的 text/markdown 会被共享缓存按裸 URL
     // 存下来喂给浏览器——本包审计规则判 fail 的正是这个形态。
     expect(stored?.headers.get("vary")).toBe("Accept");
     expect(second.headers.get("vary")).toBe("Accept");
+    // 命中副本回给客户端前改回 no-store：Cache API 的 TTL 不等于允许 CDN 缓存。
+    expect(second.headers.get("cache-control")).toBe("no-store");
   });
 
   it("does not cache responses the origin marked as personalized", async () => {
