@@ -3,6 +3,8 @@
     "lib": ["ES2022", "DOM"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    // CLI（src/cli/**）用 node:fs / node:http；TS 7 不再自动加载 @types/*。
+    "types": ["node"],
     "strict": true,
     "noEmit": true,
     "incremental": true,

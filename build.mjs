@@ -9,6 +9,7 @@ import { build } from "esbuild";
  * 对外发布产物（本仓唯一需要构建的包）：
  * - dist/index.mjs + dist/markdown/index.mjs（ESM）
  * - dist/index.cjs + dist/markdown/index.cjs（CJS）
+ * - dist/cli.mjs（bin `agent-watch`，独立 ESM + shebang 构建，不进库入口）
  * - dist/**\/*.d.ts（tsc declaration emit）
  *
  * 仓内消费仍走 package.json 的 exports（源码）；发布时由 publish.mjs 在暂存目录里
@@ -18,6 +19,9 @@ const require = createRequire(import.meta.url);
 const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 const ENTRY_POINTS = {
+  // 适配器都依赖同一份 probe：单独成文件，避免 node/hono/next/workers/index 各内联一份
+  // （0.6 新增代码后，六份副本把 tarball 顶过了 50 KB 的 1.0 预算）。
+  probe: "src/probe.ts",
   index: "src/index.ts",
   node: "src/node.ts",
   hono: "src/hono.ts",
@@ -25,6 +29,20 @@ const ENTRY_POINTS = {
   next: "src/next.ts",
   "markdown/index": "src/markdown/index.ts",
 };
+
+/**
+ * 入口都在 dist 根（markdown 在 dist/markdown/），源码里的 `./probe` / `../probe`
+ * 统一改写成外部相对文件；声明侧由 tsc 保留 `../probe` 的目录结构，两套互不影响。
+ */
+const externalProbe = (ext) => ({
+  name: "external-probe",
+  setup(build) {
+    build.onResolve({ filter: /^(\.\.?\/)?probe$/ }, () => ({
+      path: `./probe${ext}`,
+      external: true,
+    }));
+  },
+});
 
 const common = {
   entryPoints: ENTRY_POINTS,
@@ -42,9 +60,38 @@ const common = {
 
 rmSync("dist", { recursive: true, force: true });
 
+// 先出 ESM：CLI 构建把 `probe` 作为外部导入（./probe.mjs），要在共享 chunk 已产出之后跑。
+await build({
+  ...common,
+  outdir: "dist",
+  format: "esm",
+  outExtension: { ".js": ".mjs" },
+  plugins: [externalProbe(".mjs")],
+});
+
 await Promise.all([
-  build({ ...common, outdir: "dist", format: "esm", outExtension: { ".js": ".mjs" } }),
-  build({ ...common, outdir: "dist", format: "cjs", outExtension: { ".js": ".cjs" } }),
+  build({
+    ...common,
+    outdir: "dist",
+    format: "cjs",
+    outExtension: { ".js": ".cjs" },
+    plugins: [externalProbe(".cjs")],
+  }),
+  // bin 入口单独构建：ESM + shebang，只产出 dist/cli.mjs；
+  // 不进 ENTRY_POINTS，所以没有 CJS CLI，也不会有库入口把 node:fs 拉进 Workers bundle。
+  build({
+    entryPoints: ["src/cli.ts"],
+    outfile: "dist/cli.mjs",
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node18",
+    minify: true,
+    banner: { js: "#!/usr/bin/env node" },
+    define: { __AGENT_WATCH_VERSION__: JSON.stringify(version) },
+    logLevel: "warning",
+    plugins: [externalProbe(".mjs")],
+  }),
 ]);
 
 // TS 7 的 exports 不再暴露 ./bin/tsc，统一从 package.json#bin 解析（5/6/7 通用）。
@@ -96,4 +143,4 @@ for (const entry of ["index", "node", "hono", "workers", "next", "markdown/index
   copyFileSync(join("dist", `${entry}.d.ts`), join("dist", `${entry}.d.mts`));
 }
 
-console.log("[agent-watch] dist: ESM + CJS + d.ts + d.mts");
+console.log("[agent-watch] dist: ESM + CJS + d.ts + d.mts + cli.mjs");

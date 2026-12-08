@@ -1,6 +1,6 @@
 {
   "name": "@visdenda/agent-watch",
-  "version": "0.5.5",
+  "version": "0.7.0",
   "private": false,
   "license": "MIT",
   "author": "Visdenda",
@@ -38,6 +38,9 @@
     "./markdown": "./src/markdown/index.ts",
     "./package.json": "./package.json"
   },
+  "bin": {
+    "agent-watch": "./dist/cli.mjs"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -58,6 +61,7 @@
     "esbuild": "^0.28.2",
     "fast-check": "^4.10.2",
     "publint": "^0.3.25",
+    "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }

@@ -64,6 +64,30 @@ export type AgentWatchConfig = {
    * 用于「装了、没报错、没数据」的首次接线排查。
    */
   debug?: boolean;
+  /**
+   * 不上报的路径前缀（常量，如 `["/api", "/v1", "/mcp", "/health"]`）。
+   * 前缀按路径段匹配：`/api` 命中 `/api` 与 `/api/x`，不命中 `/apiary`。
+   * 内置的 `/v1/probe*` 自循环排除始终生效，不依赖这一项。
+   */
+  excludePrefixes?: ReadonlyArray<string>;
+  /**
+   * 采样 0–1：数字对所有请求同率；对象把浏览器文档导航（human）与非导航（bot）分开。
+   * 缺省 1（全收）。SDK 不做 UA 匹配，所以 `bot` 指「非导航请求」，
+   * 真正的爬虫判定仍在服务端；采样只减少投递量，不改变单条事件的语义。
+   */
+  sample?: number | { human?: number; bot?: number };
+  /**
+   * 隐私预设：`ai-only` = 不报 IP（`sendIp: false`），并沿用默认的「跳过人类导航」，
+   * 只留下爬虫与 AI 引荐。显式的 `sendIp` / `skipBrowserNavigations` 覆盖预设。
+   */
+  privacy?: "default" | "ai-only";
+  /**
+   * 只打印将发送的 payload，不发网络（本地 `wrangler dev` 验线）。
+   * `check()` 是显式自检，不受 dryRun 影响。
+   */
+  dryRun?: boolean;
+  /** 测试/非标准运行时的采样注入点；缺省 `Math.random`。 */
+  random?: () => number;
   /** 测试/非标准运行时的 fetch 注入点。 */
   fetch?: typeof fetch;
 };
@@ -143,8 +167,23 @@ export type ProbeCheckResult =
   | { valid: true }
   | { valid: false; reason: "invalid" | "unreachable" };
 
-/** 第一个参数是 `Request`，其余位置由运行时决定（env/ctx、server、info）；用 `any[]` 才能让调用方的箭头参数可推断。 */
-export type FetchHandler = (request: Request, ...args: any[]) => Response | Promise<Response>;
+/**
+ * Fetch 形态的 handler。Env/Ctx 由调用方按运行时标注：
+ * Workers 是 `(request, env: Env, ctx: ExecutionContext)`，Bun/Deno 可以省略后两位。
+ * 默认 `any` 只保证旧的 `wrapFetch(config, (request, env, ctx) => ...)` 仍可推断；
+ * 需要类型安全时显式写 `FetchHandler<Env, ExecutionContext>`。
+ */
+export type FetchHandler<Env = any, Ctx = any> = (
+  request: Request,
+  env: Env,
+  ctx: Ctx,
+) => Response | Promise<Response>;
+
+/** 运行时注入的 token 解析器：Worker 的 env 只在每次调用时存在。 */
+export type TokenResolver<Env = any> = (env: Env) => string | null | undefined;
+
+/** token 缺失时的行为；`/workers` 的一步式入口默认 `warn`（fail-open）。 */
+export type MissingTokenBehavior = "warn" | "throw";
 
 export type AgentWatch = {
   /** 直接上报一个已解析的请求。 */
@@ -510,6 +549,84 @@ const splitBatch = (site: string, events: BufferedEvent[]): BufferedEvent[][] =>
 const batchBody = (site: string, events: BufferedEvent[]): string =>
   `{"site":${JSON.stringify(site)},"events":[${events.map((event) => event.body).join(",")}]}`;
 
+/**
+ * 独立自检：不需要先持有 `createAgentWatch()` 实例，`wrapFetch` 一步式用户可以直接
+ * `checkProbe(env.VISDENDA_TOKEN)`。返回 `invalid`（token 错/站点未验证，服务端 404）
+ * 或 `unreachable`（网络/超时/非 2xx/响应不可解析）。
+ */
+export type ProbeCheckOptions = {
+  token: string;
+  endpoint?: string;
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+};
+
+export const checkProbe = async (
+  tokenOrOptions: string | ProbeCheckOptions,
+): Promise<ProbeCheckResult> => {
+  const options = typeof tokenOrOptions === "string" ? { token: tokenOrOptions } : tokenOrOptions;
+  const token = options.token.trim();
+  // 空 token 不可能是有效 token；不把一次网络请求浪费在它上面。
+  if (!token) return { valid: false, reason: "invalid" };
+  const endpoint = (options.endpoint ?? DEFAULT_ENDPOINT).trim().replace(/\/+$/, "");
+  const timeoutMs = Math.min(Math.max(options.timeoutMs ?? REPORT_TIMEOUT_MS, 50), 30_000);
+  const fetchImpl = options.fetch ?? fetch;
+  const signal = timeoutSignal(timeoutMs);
+  try {
+    const response = await fetchImpl(`${endpoint}/v1/probe/check`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-watch": VERSION },
+      body: JSON.stringify({ site: token }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (response.status === 404) return { valid: false, reason: "invalid" };
+    if (!response.ok) return { valid: false, reason: "unreachable" };
+    const body = (await response.json()) as { data?: { valid?: unknown } };
+    return body.data?.valid === true ? { valid: true } : { valid: false, reason: "unreachable" };
+  } catch {
+    return { valid: false, reason: "unreachable" };
+  }
+};
+
+/** `checkProbe` 的布尔便捷入口。 */
+export const verifyProbe = async (tokenOrOptions: string | ProbeCheckOptions): Promise<boolean> =>
+  (await checkProbe(tokenOrOptions)).valid;
+
+const normalizeExcludePrefixes = (prefixes: ReadonlyArray<string> | undefined): string[] => {
+  const normalized = new Set<string>();
+  for (const raw of prefixes ?? []) {
+    const value = raw.trim();
+    if (!value) continue;
+    const withLeading = value.startsWith("/") ? value : `/${value}`;
+    normalized.add(withLeading.length > 1 ? withLeading.replace(/\/+$/, "") : "/");
+  }
+  return [...normalized];
+};
+
+/** 前缀按路径段匹配：`/api` 命中 `/api` 与 `/api/x`，不命中 `/apiary`。 */
+const isExcludedPath = (path: string, prefixes: ReadonlyArray<string>): boolean =>
+  prefixes.some((prefix) => prefix === "/" || path === prefix || path.startsWith(`${prefix}/`));
+
+const clampSample = (value: number | undefined): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  return Math.min(1, Math.max(0, value));
+};
+
+/**
+ * 采样配置拆成两档：浏览器文档导航（human）与非导航（bot）。
+ * SDK 不知道 UA 名单，所以 bot 只是「不是导航」的请求；真正的爬虫识别在服务端。
+ */
+const resolveSampling = (sample: AgentWatchConfig["sample"]): { human: number; bot: number } => {
+  if (typeof sample === "number") {
+    const rate = clampSample(sample);
+    return { human: rate, bot: rate };
+  }
+  if (sample && typeof sample === "object") {
+    return { human: clampSample(sample.human), bot: clampSample(sample.bot) };
+  }
+  return { human: 1, bot: 1 };
+};
+
 export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
   const token = config.token?.trim();
   if (!token) {
@@ -517,8 +634,13 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
     throw new Error("[agent-watch] createAgentWatch({ token }) requires a site token");
   }
   const endpoint = (config.endpoint ?? DEFAULT_ENDPOINT).trim().replace(/\/+$/, "");
-  const sendIp = config.sendIp !== false;
+  // 隐私预设只改默认值：显式 sendIp / skipBrowserNavigations 永远优先。
+  const sendIp = config.sendIp ?? (config.privacy === "ai-only" ? false : true);
   const skipBrowserNavigations = config.skipBrowserNavigations !== false;
+  const excludePrefixes = normalizeExcludePrefixes(config.excludePrefixes);
+  const sampling = resolveSampling(config.sample);
+  const random = config.random ?? Math.random;
+  const dryRun = config.dryRun === true;
   const trustProxy = config.trustProxy === true;
   // 0 会让每次上报立刻 abort（外部症状同样是「永远没数据」），下限收到 50ms。
   const timeoutMs = Math.min(Math.max(config.timeoutMs ?? REPORT_TIMEOUT_MS, 50), 30_000);
@@ -541,11 +663,16 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
     warned = true;
     const detail = failure.status === undefined ? "network error" : `HTTP ${failure.status}`;
     console.warn(
-      `[agent-watch] report to ${failure.path} failed (${detail}); call watch.check() to verify the site token. Further failures are silent.`,
+      `[agent-watch] report to ${failure.path} failed (${detail}); call checkProbe(token) or watch.check() to verify the site token. Further failures are silent.`,
     );
   };
 
   const send = async (path: ProbeFailure["path"], body: string, events?: number): Promise<void> => {
+    // 本地验线：打印真正会发出去的请求体，不产生网络请求。check() 不受影响。
+    if (dryRun) {
+      console.info(`[agent-watch] dry run → ${endpoint}${path}\n${body}`);
+      return;
+    }
     const signal = timeoutSignal(timeoutMs);
     try {
       const response = await fetchImpl(`${endpoint}${path}`, {
@@ -673,23 +800,34 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
   const probe = (input: ProbeInput): void => {
     const ua = (input.ua ?? "").trim().slice(0, MAX_UA_LENGTH);
     if (!ua) return;
+    // 服务端 schema 是 max(512) 而不是截断；不 slice 会让长路径整条 400。
+    const path = (input.path ?? "/").trim().slice(0, MAX_PATH_LENGTH) || "/";
     // 同源自托管的自循环：自己的上报请求不能再被上报（见 OWN_INGEST_PATHS）。
-    if (isOwnIngestPath(input.path)) return;
+    if (isOwnIngestPath(path)) return;
+    // 业务侧噪音过滤：/api、/v1、/mcp、健康检查等不该占探针预算。
+    // 只看 pathname：手动 probe({ path: "/api?x" }) 也不该躲过前缀。
+    const pathname = path.split("?")[0]?.split("#")[0] ?? path;
+    if (isExcludedPath(pathname, excludePrefixes)) return;
 
     const rawRef = (readHeader(input.headers, "referer") ?? "").trim();
     const ref = rawRef.length > 0 ? rawRef.slice(0, MAX_REF_LENGTH) : undefined;
     // #2：有 Referer 时 utm 只是兜底，不再解析；无 Referer 才取 utm_source。
     const utm = ref === undefined ? utmOf(input.url) : undefined;
     const aiReferral = isAiReferrerHost(hostOf(ref)) || isAiReferrerHost(utm);
+    const browserNavigation = isBrowserNavigation(input.headers);
     // #3：引荐发生的正是主动导航；命中 AI 引荐域名的导航不得跳过。
-    if (skipBrowserNavigations && isBrowserNavigation(input.headers) && !aiReferral) return;
+    if (skipBrowserNavigations && browserNavigation && !aiReferral) return;
+
+    // 采样放在所有跳过判断之后：被跳过的请求不消耗随机数，采样只决定投递量。
+    const rate = browserNavigation ? sampling.human : sampling.bot;
+    if (rate <= 0) return;
+    if (rate < 1 && random() >= rate) return;
 
     const payload: ProbePayload = {
       v: 2,
       site: token,
       ua,
-      // 服务端 schema 是 max(512) 而不是截断；不 slice 会让长路径整条 400。
-      path: (input.path ?? "/").trim().slice(0, MAX_PATH_LENGTH) || "/",
+      path,
     };
     if (
       typeof input.status === "number" &&
@@ -764,7 +902,7 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
       const waitUntil = context?.waitUntil ? context.waitUntil.bind(context) : undefined;
       let response: Response;
       try {
-        response = await handler(request, ...args);
+        response = await handler(request, args[0], args[1]);
       } catch (error) {
         fromRequest(request, {
           status: 500,
@@ -784,23 +922,9 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
     return wrapped as H;
   };
 
-  const check = async (): Promise<ProbeCheckResult> => {
-    const signal = timeoutSignal(timeoutMs);
-    try {
-      const response = await fetchImpl(`${endpoint}/v1/probe/check`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-agent-watch": VERSION },
-        body: JSON.stringify({ site: token }),
-        ...(signal === undefined ? {} : { signal }),
-      });
-      if (response.status === 404) return { valid: false, reason: "invalid" };
-      if (!response.ok) return { valid: false, reason: "unreachable" };
-      const body = (await response.json()) as { data?: { valid?: unknown } };
-      return body.data?.valid === true ? { valid: true } : { valid: false, reason: "unreachable" };
-    } catch {
-      return { valid: false, reason: "unreachable" };
-    }
-  };
+  // 实例自检与独立 checkProbe 共用同一实现；dryRun 不影响显式自检。
+  const check = (): Promise<ProbeCheckResult> =>
+    checkProbe({ token, endpoint, timeoutMs, fetch: fetchImpl });
 
   const verify = async (): Promise<boolean> => (await check()).valid;
 

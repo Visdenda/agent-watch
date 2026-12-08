@@ -25,17 +25,40 @@ npm install @visdenda/agent-watch
 The package has no framework dependency; each subpath is a request shape. Import only the one you
 need, so a Worker never pulls in the Node adapter and vice versa:
 
-| Entry                            | Exports                          | Use when                                                             |
-| -------------------------------- | -------------------------------- | -------------------------------------------------------------------- |
-| `@visdenda/agent-watch`          | `createAgentWatch` + types/tools | You want one instance and call `watch.probe()` / `watch.wrapFetch()` |
-| `@visdenda/agent-watch/workers`  | `wrapFetch`                      | Cloudflare Workers, Bun, Deno, Vercel/Netlify Edge                   |
-| `@visdenda/agent-watch/node`     | `nodeMiddleware`                 | Express, Koa, Polka, NestJS, Fastify (`request.raw` + `reply.raw`)   |
-| `@visdenda/agent-watch/hono`     | `contextMiddleware`              | Hono (any `context + next()` signature)                              |
-| `@visdenda/agent-watch/next`     | `requestMiddleware`              | Next.js middleware and other request-only hooks                      |
-| `@visdenda/agent-watch/markdown` | `markdownNegotiation`            | Markdown negotiation                                                 |
+| Entry                            | Exports                                  | Use when                                                             |
+| -------------------------------- | ---------------------------------------- | -------------------------------------------------------------------- |
+| `@visdenda/agent-watch`          | `createAgentWatch` + types/tools         | You want one instance and call `watch.probe()` / `watch.wrapFetch()` |
+| `@visdenda/agent-watch/workers`  | `wrapFetch`, `checkProbe`, `verifyProbe` | Cloudflare Workers, Bun, Deno, Vercel/Netlify Edge                   |
+| `@visdenda/agent-watch/node`     | `nodeMiddleware`                         | Express, Koa, Polka, NestJS, Fastify (`request.raw` + `reply.raw`)   |
+| `@visdenda/agent-watch/hono`     | `contextMiddleware`                      | Hono (any `context + next()` signature)                              |
+| `@visdenda/agent-watch/next`     | `requestMiddleware`                      | Next.js middleware and other request-only hooks                      |
+| `@visdenda/agent-watch/markdown` | `markdownNegotiation`                    | Markdown negotiation                                                 |
 
 Every adapter takes `{ token }` — the `vdc_...` site token, not a site id or domain. The wire
 field is still `site`; see [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
+
+### CLI
+
+The package ships a Node 18+ command, `agent-watch`. It is a separate `bin` entry
+(`dist/cli.mjs`) and is not part of any library bundle:
+
+```bash
+npx @visdenda/agent-watch init
+npx @visdenda/agent-watch check --token vdc_...
+npx @visdenda/agent-watch mock
+```
+
+- `init` detects the framework (Workers, Next, Astro, SvelteKit, Nuxt, React Router, Hono,
+  Express, Fastify, Koa, Bun, Deno), writes only new files or `// agent-watch:start` marker
+  blocks, never writes the token to source, and prints the secret step that remains.
+  `--dry-run` shows the plan, `--yes` skips confirmation, `--force` overwrites a file without
+  markers, and `--framework` overrides detection.
+- `check` verifies a site token (`VISDENDA_TOKEN` by default). Exit codes: `0` valid, `1` invalid
+  or unverified site, `2` usage error, `3` collector unreachable; `--json` is machine-readable.
+- `mock` runs an in-memory collector on loopback (`127.0.0.1:4319` by default) for local
+  `wrangler dev` / `astro dev` verification; `--once` exits after the first report.
+
+Full guide: https://visdenda.com/docs/probe-cli
 
 ### Version, protocol and runtime
 
@@ -44,12 +67,14 @@ protocol `v: 2`, and the collector keeps accepting protocol 1. The wire contract
 [PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md); the API
 renames are in [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
 
-| Package line | Protocol on the wire | Runtimes                                        | Notes                                                                                |
-| ------------ | -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
-| 0.2.x        | 1                    | Node (`engines >=18`), Workers, Bun, Deno, edge | `initVisdenda({ site })`; five-field payload                                         |
-| 0.3.x        | 1                    | same                                            | `wrapFetch` becomes the primary name; `wrapWorkerFetch` is a deprecated alias        |
-| 0.4.x        | 2 field set, no `v`  | same                                            | Adds `ref/utm/neg/dur/country/colo` and `x-agent-watch`                              |
-| 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth` |
+| Package line | Protocol on the wire | Runtimes                                        | Notes                                                                                                                                                    |
+| ------------ | -------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.2.x        | 1                    | Node (`engines >=18`), Workers, Bun, Deno, edge | `initVisdenda({ site })`; five-field payload                                                                                                             |
+| 0.3.x        | 1                    | same                                            | `wrapFetch` becomes the primary name; `wrapWorkerFetch` is a deprecated alias                                                                            |
+| 0.4.x        | 2 field set, no `v`  | same                                            | Adds `ref/utm/neg/dur/country/colo` and `x-agent-watch`                                                                                                  |
+| 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth`                                                                     |
+| 0.6.x        | 2 (`v: 2`)           | same                                            | `wrapFetch` token resolver + fail-open, `checkProbe`/`verifyProbe`, `excludePrefixes`/`sample`, `dryRun`, `privacy: "ai-only"`, `FetchHandler<Env, Ctx>` |
+| 0.7.x        | 2 (`v: 2`)           | same                                            | Adds the `agent-watch` CLI (`init`/`check`/`mock`); library API and wire format unchanged                                                                |
 
 A payload without `v` is not downgraded: the protocol is the field set, and every field 0.4.x added
 is optional, so a collector that keys on `v` and one that keys on fields both accept 0.4.x.
@@ -68,19 +93,29 @@ AI crawlers do not run JavaScript, so page tags never see them. The probe runs o
 where the request actually arrives. Send one `POST /v1/probe` per request, fire-and-forget:
 network failures, timeouts and non-2xx responses are swallowed — the probe never breaks a page.
 
-Get the site token from **Search → Sessions → Traffic**. The token is a routing key,
-not a secret: it is visible in your source. The probe endpoint cannot check Origin (server-side
-callers do not send one), so the real limit is the daily cap — 2,000 probe events and 500 distinct
-paths on the free plan, 20,000 and 5,000 on paid. Caps are visible: the dashboard states when a
-window is a lower bound and how many path hits went to the overflow bucket. Forged reports can
-only pollute your own dashboard. Revoke the token to stop them immediately; rotating a token
-keeps the previous one valid for 30 days so prerendered pages and already-deployed snippets keep
-reporting while you redeploy.
+Get the site token from **Search → Sessions → Traffic**. Treat it as a **write-only ingest
+credential**, not a read key:
+
+- Anyone holding it can add hits for this site, consume the daily probe cap and pollute the
+  console. They cannot read your account, sites or analytics; `POST /v1/probe/check` only answers
+  whether the token is valid.
+- Keep it out of source anyway. In a Worker, use `wrangler secret put VISDENDA_TOKEN` (local:
+  `.dev.vars`) and read it with a `token: (env: Env) => env.VISDENDA_TOKEN` resolver. In Node,
+  use your platform's secret manager or environment variables.
+- **Revoke** stops writes immediately. **Rotate** issues a new token and keeps the old one valid
+  for 30 days (`grace_until`) so prerendered pages and already-deployed snippets keep reporting
+  while you redeploy; after the grace the old token stops working. The console shows the active
+  token and its prefix.
 
 A domain in the payload would not work: anyone could post hits for any site, and there would be
 no way to revoke a sender. A per-site token is the smallest thing that answers _which site these
-hits belong to_, is write-only, and can be rotated. The probe token is the site's only ingest credential: one rotation (or revoke)
-stops every sender using it.
+hits belong to_, is write-only, and can be rotated. The probe token is the site's only ingest
+credential: one rotation (or revoke) stops every sender using it.
+
+The probe endpoint cannot check Origin (server-side callers do not send one), so the real limit
+is the daily cap: 2,000 probe events and 500 distinct paths on the free plan, 20,000 and 5,000 on
+paid. Caps are visible: the dashboard states when a window is a lower bound and how many path
+hits went to the overflow bucket. Forged reports can only pollute your own dashboard.
 
 ### How crawler identity is verified
 
@@ -144,8 +179,9 @@ data in your account's Traffic view and does not forward the event payload to th
 Verifying crawler identity does perform outbound lookups — DNS over HTTPS for PTR answers and
 vendor-published IP-range files — and the hosted collector does not store the raw IP.
 
-The token is a routing key, not a read credential: anyone who has it can add hits to your
-dashboard, but cannot read your data. Revoke or rotate it to stop writes.
+The token is a write-only ingest credential, not a read credential: anyone who has it can add
+hits to your dashboard and consume your cap, but cannot read your data. Do not publish it; keep
+it in a secret store. Revoke or rotate it to stop writes.
 
 ### The crawler list is data, not part of this package
 
@@ -198,7 +234,9 @@ asset server answers it and the origin never does:
 import { wrapFetch } from "@visdenda/agent-watch/workers";
 
 export default {
-  fetch: wrapFetch({ token: "vdc_your_token" }, (request) => fetch(request)),
+  fetch: wrapFetch({ token: (env: { VISDENDA_TOKEN: string }) => env.VISDENDA_TOKEN }, (request) =>
+    fetch(request),
+  ),
 };
 ```
 
@@ -217,6 +255,17 @@ than your app Worker (a front Worker can reach an app Worker published on a Cust
   observer and return 403 yourself; Cloudflare-level blocks stay invisible.
 - A pass-through Worker adds a same-zone subrequest, which rate-limiting rules may count
   separately; exclude it with `cf.worker.upstream_zone` or wrap the existing Worker.
+- **Wrap only `fetch`.** Keep `queue()`, `scheduled()`, `alarm()` and Durable Object methods as
+  top-level exports; `wrapFetch` returns a fetch handler type and spreading it over platform hooks
+  rewrites their signatures.
+
+### Bundle impact
+
+The package has no runtime dependencies. `@visdenda/agent-watch/workers` plus its shared
+`dist/probe.mjs` chunk is **~4 KB gzip** in 0.7.0 (gzip -9; your bundler may tree-shake a little).
+The browser bundle gets **0 bytes** — there is no client probe and no token client-side. The
+Markdown entry is separate and only paid for when imported. The CLI is a separate bin-only
+`dist/cli.mjs` entry and never enters a library or client bundle.
 
 ### Probe v2 options
 
@@ -242,26 +291,95 @@ failure surfaces:
   from AI answers are reported when the referrer is a known AI host (`chatgpt.com`,
   `perplexity.ai`, `claude.ai`, …).
 - `sendIp: false` — stop reporting the client IP. It is on by default because crawler origin verification needs it.
+- `excludePrefixes: ["/api", "/v1", "/mcp", "/health"]` — never report those paths. Matching is
+  by path segment: `/api` covers `/api` and `/api/x`, not `/apiary`. The built-in `/v1/probe*`
+  self-loop exclusion still applies.
+- `sample: 0.1` or `sample: { human: 0.1, bot: 1 }` — keep a fraction of events. 0–1, default 1.
+  `human` is a browser document navigation; `bot` is everything else. The package does not match
+  user agents (matching is server-side), so `bot` means "not a navigation", not "verified crawler".
+  `human` only applies when navigations are not skipped; AI-referred navigations are kept and
+  sampled as human. Sampling changes delivery volume, not a single event's fields.
+- `privacy: "ai-only"` — preset for privacy review: `sendIp: false` plus the default skip of human
+  navigations, leaving crawlers and AI referrals. An explicit `sendIp` / `skipBrowserNavigations`
+  wins over the preset.
+- `dryRun: true` — `console.info` the exact URL and JSON body instead of sending it. Useful in
+  `wrangler dev` and Astro dev, where the Worker entry is not executed. The log includes the same
+  fields as a report (`ip`/`ref` when enabled), so keep it out of production. `check()` still
+  performs its explicit self-check.
 - `onError` / `debug: true` — failures are silent by default. `onError({ path, status?, error?,
   events? })` receives non-2xx responses and network/timeout errors; `debug: true` warns once and
-  points at `watch.check()`. `onError` wins when both are set, and a throwing callback is ignored.
+  points at `checkProbe(token)` / `watch.check()`. `onError` wins when both are set, and a throwing callback is ignored.
+
+A full defaults table is in the [installation guide](https://visdenda.com/docs/npm#npm-probe-v2).
+
+`POST /v1/probe` and `/v1/probe/batch` answer `204` with no body. `POST /v1/probe/check` answers
+`200` with the normal success envelope:
+
+```json
+{ "code": "OK", "message": "Success", "data": { "valid": true } }
+```
+
+An invalid/revoked token or an unverified site answers `404`. With the one-step wrapper, import
+`checkProbe` / `verifyProbe` from the same `/workers` entry — no instance needed:
+
+```ts
+import { checkProbe } from "@visdenda/agent-watch/workers";
+
+const result = await checkProbe(env.VISDENDA_TOKEN);
+// { valid: true } | { valid: false, reason: "invalid" | "unreachable" }
+```
 
 Every report carries `v: 2` (the protocol version, not the package version), `ref` (referrer URL,
 host only is stored), `utm` (fallback), `neg` (html/markdown), `dur` (handler time), `country`,
 `colo` and the `x-agent-watch` version header. A payload without `v` is accepted as protocol 1.
 Machine files (`/robots.txt`, `/llms.txt`, sitemaps, `.md`) are counted separately from page
-crawls. `/v1/probe/batch` accepts 1–50 events (≤ 32 KB) and `POST /v1/probe/check` verifies a
-token without leaking site details — call `watch.check()` to run it from your own process instead
-of hand-writing a curl.
+crawls. `/v1/probe/batch` accepts 1–50 events (≤ 32 KB).
 
 #### Fetch API
+
+For Cloudflare Workers the token is a runtime binding, not a module constant. Read it with a
+resolver; the wrapper caches one instance per resolved token, so secret rotation needs no extra
+code:
+
+```bash
+wrangler secret put VISDENDA_TOKEN
+# local: add VISDENDA_TOKEN=... to .dev.vars; never commit .dev.vars
+```
 
 ```ts
 import { wrapFetch } from "@visdenda/agent-watch/workers";
 
-// Workers, Bun, Deno, Vercel Edge, Netlify Edge
+interface Env {
+  VISDENDA_TOKEN: string;
+  ASSETS: { fetch(request: Request): Promise<Response> };
+}
+
+// If your Worker is a Hono app, use app.fetch here or call it from this handler.
+const app = {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => env.ASSETS.fetch(request),
+};
+
 export default {
-  fetch: wrapFetch({ token: "vdc_your_token" }, (request, env, ctx) => env.ASSETS.fetch(request)),
+  fetch: wrapFetch(
+    { token: (env: Env) => env.VISDENDA_TOKEN, tokenName: "VISDENDA_TOKEN" },
+    (request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  ),
+  // Keep queue(), scheduled() and alarm() outside the wrapper: wrap only fetch.
+} satisfies ExportedHandler<Env>;
+```
+
+A missing binding is **fail-open** in the one-step `/workers` wrapper: it logs one warning and
+calls your handler unwrapped, so a forgotten secret cannot 500 the whole Worker. Pass
+`onMissingToken: "throw"` when you would rather fail the deployment than run blind. The manual
+`createAgentWatch({ token })` still throws at init, because there is no page to fail open.
+
+Bun, Deno and edge runtimes with a literal token use the short form:
+
+```ts
+import { wrapFetch } from "@visdenda/agent-watch/workers";
+
+export default {
+  fetch: wrapFetch({ token: "vdc_your_token" }, (request) => fetch(request)),
 };
 ```
 
@@ -281,7 +399,8 @@ app.use("*", contextMiddleware({ token: "vdc_your_token" }));
 ```
 
 It reports after `await next()` with the real status, and reuses `executionCtx.waitUntil` when the
-runtime provides one.
+runtime provides one. On Workers, wrap `app.fetch` with the `/workers` resolver above instead of
+creating this middleware at module scope: the token is a request-time binding.
 
 #### Node `(req, res, next)`
 
@@ -455,24 +574,29 @@ The probe is a disposable signal: a failure is dropped, never retried and never 
 the page. `onError` and `debug` are the only client-side signals; the console is the server-side
 one. The Markdown middleware has its own, smaller failure surface.
 
-| Scenario                                                                                                   | Default behavior                                                                                                               | How to observe                                                                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Collector unreachable, DNS/TLS error, or timeout (2 s default; 50 ms–30 s)                                 | The report is aborted or dropped; the page is unaffected; no retry.                                                            | `onError({ path, error })`; `debug: true` warns once per instance; `watch.check()` returns `{ valid: false, reason: "unreachable" }`.                                                                     |
-| Collector answers non-2xx (400 invalid payload, 413 body too large, 5xx)                                   | The report is dropped; no retry.                                                                                               | `onError({ path, status })`; `debug` writes one warning; the SDK cannot see what the collector stored.                                                                                                    |
-| Token is wrong/revoked, or the site is unverified                                                          | `/v1/probe` still answers `204` and stores nothing, so the SDK sees success.                                                   | No `onError` or `debug`. `watch.check()` returns `{ valid: false, reason: "invalid" }` (the check endpoint answers `404`); `verify()` returns `false`. This is the "installed, no error, zero data" case. |
-| Daily event cap reached (2,000 free / 20,000 paid)                                                         | The server stops writing and still answers `204`; the excess events are gone. The console marks the window as a lower bound.   | Dashboard (Search → Sessions → Traffic). There is no client-side signal by design.                                                                                                                        |
-| Distinct-path cap reached (500 / 5,000)                                                                    | New paths go to the overflow bucket instead of new rows; already-seen paths keep counting.                                     | The console shows the path-overflow count; the SDK does not see a status.                                                                                                                                 |
-| Batch flush fails                                                                                          | That chunk is dropped, never retried; other chunks in the same flush still send. An isolate recycle loses the buffer.          | `onError({ path: "/v1/probe/batch", status?, error?, events })`; `watch.flush()` resolves after the attempt, not after success.                                                                           |
-| Two SDK instances (ESM + CJS in one process) or two lanes (origin probe + edge observer)                   | If both are wired, both report and nothing dedupes them; with batching, each instance has its own buffer.                      | Hit counts roughly double. `check()` cannot detect it; keep one module system and one lane per site.                                                                                                      |
-| Markdown: origin non-2xx/non-HTML, body over the 2 MB budget, read timeout (2 s default), or parse failure | The original HTML response is returned unchanged; a page never fails because of conversion.                                    | `console.warn` once per instance: `markdown conversion failed; serving HTML for this instance`; the response stays `text/html`.                                                                           |
-| Markdown: unclosed non-void `data-copy-ignore` open tag                                                    | The converter drops that subtree and everything after it from the Markdown variant; the response is still `200 text/markdown`. | Fetch the URL with `Accept: text/markdown` and inspect the tail; there is no warning.                                                                                                                     |
+| Scenario                                                                                                   | Default behavior                                                                                                                              | How to observe                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Collector unreachable, DNS/TLS error, or timeout (2 s default; 50 ms–30 s)                                 | The report is aborted or dropped; the page is unaffected; no retry.                                                                           | `onError({ path, error })`; `debug: true` warns once per instance; `watch.check()` returns `{ valid: false, reason: "unreachable" }`.                                                                     |
+| Collector answers non-2xx (400 invalid payload, 413 body too large, 5xx)                                   | The report is dropped; no retry.                                                                                                              | `onError({ path, status })`; `debug` writes one warning; the SDK cannot see what the collector stored.                                                                                                    |
+| Token is wrong/revoked, or the site is unverified                                                          | `/v1/probe` still answers `204` and stores nothing, so the SDK sees success.                                                                  | No `onError` or `debug`. `watch.check()` returns `{ valid: false, reason: "invalid" }` (the check endpoint answers `404`); `verify()` returns `false`. This is the "installed, no error, zero data" case. |
+| Token missing at runtime (`/workers` resolver)                                                             | One `console.warn` naming `tokenName`; the wrapper calls your handler unwrapped and reports nothing. `onMissingToken: "throw"` fails instead. | The warning; `createAgentWatch` still throws at init for an empty literal.                                                                                                                                |
+| Daily event cap reached (2,000 free / 20,000 paid)                                                         | The server stops writing and still answers `204`; the excess events are gone. The console marks the window as a lower bound.                  | Dashboard (Search → Sessions → Traffic). There is no client-side signal by design.                                                                                                                        |
+| Distinct-path cap reached (500 / 5,000)                                                                    | New paths go to the overflow bucket instead of new rows; already-seen paths keep counting.                                                    | The console shows the path-overflow count; the SDK does not see a status.                                                                                                                                 |
+| Batch flush fails                                                                                          | That chunk is dropped, never retried; other chunks in the same flush still send. An isolate recycle loses the buffer.                         | `onError({ path: "/v1/probe/batch", status?, error?, events })`; `watch.flush()` resolves after the attempt, not after success.                                                                           |
+| Two SDK instances (ESM + CJS in one process) or two lanes (origin probe + edge observer)                   | If both are wired, both report and nothing dedupes them; with batching, each instance has its own buffer.                                     | Hit counts roughly double. `check()` cannot detect it; keep one module system and one lane per site.                                                                                                      |
+| Markdown: origin non-2xx/non-HTML, body over the 2 MB budget, read timeout (2 s default), or parse failure | The original HTML response is returned unchanged; a page never fails because of conversion.                                                   | `console.warn` once per instance: `markdown conversion failed; serving HTML for this instance`; the response stays `text/html`.                                                                           |
+| Markdown: unclosed non-void `data-copy-ignore` open tag                                                    | The converter drops that subtree and everything after it from the Markdown variant; the response is still `200 text/markdown`.                | Fetch the URL with `Accept: text/markdown` and inspect the tail; there is no warning.                                                                                                                     |
 
 ### Probe rules
 
-- `token` is the only required option. Missing it throws at init — that is a wiring error, not
-  runtime noise. Every other failure is silent by default (`onError` / `debug` make it visible).
+- `token` is the only required option. The one-step `/workers` wrapper is fail-open by default: a
+  missing resolver token logs once and runs the handler unwrapped. Pass
+  `onMissingToken: "throw"` to fail fast; `createAgentWatch({ token })` throws at init for an
+  empty literal. Every other failure is silent by default (`onError` / `debug` make it visible).
 - `endpoint` defaults to `https://visdenda.com`; `sendIp` and `skipBrowserNavigations` default to
-  `true`; `timeoutMs` defaults to 2000; `trustProxy` defaults to `false`; batching is off.
+  `true`; `timeoutMs` defaults to 2000; `trustProxy` defaults to `false`; batching is off;
+  `sample` defaults to 1; `excludePrefixes` is empty; `dryRun` is off. `privacy: "ai-only"` sets
+  `sendIp: false` and leaves the default navigation skip in place.
 - `/v1/probe`, `/v1/probe/batch` and `/v1/probe/check` are never reported. If the collector shares
   an origin with your app (self-hosting it, or proxying those paths back to the same server), the
   probe's own POST would otherwise re-enter the wrapped handler, be reported again, and recurse

@@ -17,6 +17,8 @@
  * - 安装 smoke：真实 tarball 装进一个消费者，ESM import、CJS require、TS node16 各编译一次。
  * - Workers bundle：同一份 tarball 以 `platform: "browser"` 打包并真正 import 一次，
  *   任何 Node 内置模块或 Node 专属全局都会在这一步失败。
+ * - CLI：暂存目录里的 `dist/cli.mjs --help` / `--version` 可执行且版本与清单一致；
+ *   tarball 体积不超过 60 KB 硬上限（0.7 起为 CLI 抬高的预算）。
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -26,6 +28,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -46,7 +49,7 @@ const dryRun = passthrough.includes("--dry-run");
 execFileSync(process.execPath, [join(root, "build.mjs")], { cwd: root, stdio: "inherit" });
 
 const stage = mkdtempSync(join(tmpdir(), "agent-watch-publish-"));
-// CHANGELOG.md 不进 tarball：1.0 的 tarball ≤ 50 KB 门禁里它是纯文档体积（5.7 KB gz），
+// CHANGELOG.md 不进 tarball：60 KB 硬上限里它是纯文档体积（5.7 KB gz），
 // 而 npm 页只渲染 README。变更历史留在仓库与公开镜像仓。
 for (const entry of ["dist", "README.md", "PROTOCOL.md", "LICENSE"]) {
   cpSync(join(root, entry), join(stage, entry), { recursive: true });
@@ -80,6 +83,9 @@ const manifest = {
   main: "./dist/index.cjs",
   module: "./dist/index.mjs",
   types: "./dist/index.d.ts",
+  bin: {
+    "agent-watch": "./dist/cli.mjs",
+  },
   exports: {
     ".": entryExport("index"),
     "./node": entryExport("node"),
@@ -117,6 +123,7 @@ const walkStrings = (value, out = []) => {
   return out;
 };
 for (const rel of walkStrings([manifest.main, manifest.module, manifest.types])) requireFile(rel);
+for (const rel of walkStrings(manifest.bin)) requireFile(rel);
 for (const rel of walkStrings(manifest.exports)) requireFile(rel);
 for (const rel of walkStrings(manifest.typesVersions)) requireFile(rel);
 if (missing.length > 0) {
@@ -153,6 +160,31 @@ run("npm", ["pack", stage, "--pack-destination", packDir]);
 const tarballName = readdirSync(packDir).find((file) => file.endsWith(".tgz"));
 if (!tarballName) throw new Error("npm pack produced no tarball");
 const tarball = join(packDir, tarballName);
+
+const TARBALL_LIMIT_BYTES = 60 * 1024;
+const tarballBytes = statSync(tarball).size;
+const tarballKb = (tarballBytes / 1024).toFixed(1);
+console.log(`[agent-watch] tarball: ${tarballKb} KB (cap 60.0 KB)`);
+if (tarballBytes > TARBALL_LIMIT_BYTES) {
+  throw new Error(
+    `tarball is ${tarballKb} KB, over the 60.0 KB hard cap — trim dist or shipped docs before publishing`,
+  );
+}
+
+console.log("[agent-watch] gate: cli --help / --version");
+const stagedCli = join(stage, "dist", "cli.mjs");
+const cliHelp = execFileSync(process.execPath, [stagedCli, "--help"], { encoding: "utf8" });
+if (!cliHelp.includes("agent-watch")) {
+  throw new Error("dist/cli.mjs --help did not mention agent-watch");
+}
+const cliVersion = execFileSync(process.execPath, [stagedCli, "--version"], {
+  encoding: "utf8",
+}).trim();
+if (cliVersion !== source.version) {
+  throw new Error(
+    `dist/cli.mjs --version printed "${cliVersion}", expected ${source.version} from package.json`,
+  );
+}
 
 const consumer = join(work, "consumer");
 mkdirSync(consumer);

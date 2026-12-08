@@ -8,5 +8,7 @@
     "rootDir": "src",
     "incremental": false
   },
-  "include": ["src/**/*.ts"]
+  // CLI 只发布运行时 dist/cli.mjs；它不是可导入的 API，声明文件不出去。
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/cli.ts", "src/cli/**"]
 }

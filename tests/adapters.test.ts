@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { contextMiddleware } from "@visdenda/agent-watch/hono";
 import { nodeMiddleware } from "@visdenda/agent-watch/node";
@@ -147,5 +147,86 @@ describe("agent-watch adapters", () => {
 
     await handler(request());
     expect(bodyOf(calls[0])).toMatchObject({ status: 200 });
+  });
+
+  it("wrapFetch resolves the token from env and caches one instance per token", async () => {
+    const calls: Call[] = [];
+    const tasks: Array<Promise<unknown>> = [];
+    const handler = wrapFetch(
+      {
+        token: (env: { TOKEN?: string }) => env.TOKEN,
+        tokenName: "TOKEN",
+        fetch: fakeFetch(calls),
+      },
+      async (
+        _request: Request,
+        _env: { TOKEN?: string },
+        _ctx: { waitUntil?: (promise: Promise<unknown>) => void },
+      ) => new Response("ok"),
+    );
+
+    await handler(request(), { TOKEN: "vdc_a" }, { waitUntil: (task) => tasks.push(task) });
+    await handler(request(), { TOKEN: "vdc_a" }, { waitUntil: (task) => tasks.push(task) });
+    await handler(request(), { TOKEN: "vdc_b" }, { waitUntil: (task) => tasks.push(task) });
+    await Promise.all(tasks);
+
+    expect(calls.map((call) => bodyOf(call)?.site)).toEqual(["vdc_a", "vdc_a", "vdc_b"]);
+  });
+
+  it("wrapFetch fails open once when the resolver returns no token", async () => {
+    const calls: Call[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const handler = wrapFetch(
+        {
+          token: () => undefined,
+          tokenName: "VISDENDA_TOKEN",
+          fetch: fakeFetch(calls),
+        },
+        async (_request: Request, _env: unknown, _ctx: unknown) =>
+          new Response("page", { status: 200 }),
+      );
+
+      const response = await handler(request(), {}, {});
+      expect(response.status).toBe(200);
+      expect(calls).toHaveLength(0);
+      await handler(request(), {}, {});
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("VISDENDA_TOKEN");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("wrapFetch can fail fast on a missing token", async () => {
+    const handler = wrapFetch(
+      {
+        token: () => undefined,
+        tokenName: "VISDENDA_TOKEN",
+        onMissingToken: "throw",
+      },
+      async (_request: Request, _env: unknown, _ctx: unknown) => new Response("page"),
+    );
+
+    await expect(handler(request(), {}, {})).rejects.toThrow(/VISDENDA_TOKEN/);
+  });
+
+  it("wrapFetch fails open on an empty literal token", async () => {
+    const calls: Call[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const handler = wrapFetch(
+        { token: "   ", fetch: fakeFetch(calls) },
+        async (_request: Request, _env: unknown, _ctx: unknown) =>
+          new Response("page", { status: 200 }),
+      );
+
+      const response = await handler(request(), {}, {});
+      expect(response.status).toBe(200);
+      expect(calls).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

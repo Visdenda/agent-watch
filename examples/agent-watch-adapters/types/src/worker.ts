@@ -14,8 +14,9 @@ interface Env {
 }
 
 const handler: ExportedHandler<Env> = {
-  fetch: wrapFetch({ token: "vdc_type_fixture_token" }, (request, env, ctx) =>
-    env.ASSETS.fetch(request),
+  fetch: wrapFetch(
+    { token: (env: Env) => env.AGENT_WATCH_TOKEN, tokenName: "AGENT_WATCH_TOKEN" },
+    (request, env: Env, ctx: ExecutionContext) => env.ASSETS.fetch(request),
   ),
 };
 

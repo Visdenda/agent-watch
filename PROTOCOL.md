@@ -24,7 +24,9 @@ the protocol never answers `429`.
 | `POST /v1/probe/check` | `{ site }`                | `200`, `data.valid: true` | `400`; `404 NOT_FOUND`              |
 
 - JSON; `Content-Type` is ignored and `Origin` is not checked (server-side callers send none).
-  `site` is the only credential: a write-only site token (`vdc_…`), not a secret, site id or domain.
+  `site` is the only credential: a write-only site token (`vdc_…`), not a read credential, site
+  id or domain. It can add hits for its site but cannot read data; do not publish it — rotate or
+  revoke it to stop writes.
 - `204` means accepted or deliberately dropped (unknown or revoked token, unverified site, no
   crawler match, exhausted budget). Never distinguish these cases.
 - Errors use `{ "error": { "code", "message" }, "requestId"? }`. Any non-2xx is dropped; no retries.

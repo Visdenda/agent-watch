@@ -18,9 +18,11 @@ const MAIN_EXPORTS = [
   "MAX_BATCH_BODY_BYTES",
   "MAX_BATCH_EVENTS",
   "authorityOf",
+  "checkProbe",
   "createAgentWatch",
   "isAiReferrerHost",
   "normalizeUtmSource",
+  "verifyProbe",
   "webBotAuthOf",
 ];
 
@@ -54,7 +56,7 @@ describe("agent-watch public exports", () => {
     expect(Object.keys(hono)).toEqual(["contextMiddleware"]);
     expect(Object.keys(node)).toEqual(["nodeMiddleware"]);
     expect(Object.keys(next)).toEqual(["requestMiddleware"]);
-    expect(Object.keys(workers)).toEqual(["wrapFetch"]);
+    expect(Object.keys(workers).sort()).toEqual(["checkProbe", "verifyProbe", "wrapFetch"]);
   });
 
   it("keeps the markdown entry allowlist", () => {

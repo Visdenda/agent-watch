@@ -1,0 +1,250 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  runMock,
+  startMockServer,
+  UsageError,
+  type CliIO,
+  type MockEvent,
+  type MockOptions,
+  type MockServer,
+  type MockServerOptions,
+} from "@visdenda/agent-watch/cli";
+
+const ioWith = (overrides: Partial<CliIO> = {}): { io: CliIO } => {
+  const io: CliIO = {
+    stdout: () => {},
+    stderr: () => {},
+    env: {},
+    isTTY: false,
+    cwd: process.cwd(),
+    fetch,
+    random: () => 0.5,
+    confirm: async () => false,
+    ...overrides,
+  };
+  return { io };
+};
+
+/** 每个用例都走 finally close：mock server 的 keep-alive 连接不能把测试挂住。 */
+const withServer = async (
+  options: Partial<MockServerOptions>,
+  run: (server: MockServer, events: MockEvent[]) => Promise<void>,
+): Promise<void> => {
+  const events: MockEvent[] = [];
+  const server = await startMockServer({
+    host: "127.0.0.1",
+    port: 0,
+    onEvent: (event) => events.push(event),
+    ...options,
+  });
+  try {
+    await run(server, events);
+  } finally {
+    await server.close();
+  }
+};
+
+const post = (url: string, body: unknown): Promise<Response> =>
+  fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+describe("agent-watch mock server", () => {
+  it("binds port 0, answers 204 and emits one probe event", async () => {
+    await withServer({}, async (server, events) => {
+      expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(new URL(server.url).port).not.toBe("0");
+
+      const payload = {
+        v: 2,
+        site: "vdc_mock",
+        ua: "GPTBot/1.2",
+        path: "/pricing",
+        status: 200,
+      };
+      const response = await post(`${server.url}/v1/probe`, payload);
+
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe("");
+      await server.done;
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.type).toBe("probe");
+      expect(events[0]?.payload).toEqual(payload);
+      expect(Number.isNaN(Date.parse(events[0]?.receivedAt ?? ""))).toBe(false);
+    });
+  });
+
+  it("rejects a probe payload without site or ua", async () => {
+    await withServer({}, async (server, events) => {
+      expect((await post(`${server.url}/v1/probe`, { site: "vdc_mock" })).status).toBe(400);
+      expect((await post(`${server.url}/v1/probe`, { ua: "GPTBot" })).status).toBe(400);
+      expect((await post(`${server.url}/v1/probe`, { site: "   ", ua: "GPTBot" })).status).toBe(
+        400,
+      );
+      expect(events).toEqual([]);
+    });
+  });
+
+  it("answers 404 for a mismatched probe token without emitting", async () => {
+    await withServer({ token: "vdc_expected" }, async (server, events) => {
+      const response = await post(`${server.url}/v1/probe`, {
+        site: "vdc_other",
+        ua: "GPTBot",
+        path: "/",
+      });
+
+      expect(response.status).toBe(404);
+      expect(events).toEqual([]);
+    });
+  });
+
+  it("emits one batch event per contained event and resolves done once", async () => {
+    await withServer({ token: "vdc_batch" }, async (server, events) => {
+      const batch = [
+        { v: 2, site: "vdc_batch", ua: "A", path: "/" },
+        { v: 2, site: "vdc_batch", ua: "B", path: "/x" },
+      ];
+      const response = await post(`${server.url}/v1/probe/batch`, {
+        site: "vdc_batch",
+        events: batch,
+      });
+
+      expect(response.status).toBe(204);
+      await server.done;
+
+      expect(events).toHaveLength(2);
+      expect(events.map((event) => event.type)).toEqual(["batch", "batch"]);
+      expect(events.map((event) => event.payload)).toEqual(batch);
+    });
+  });
+
+  it("rejects an empty or oversized batch", async () => {
+    await withServer({}, async (server) => {
+      expect(
+        (await post(`${server.url}/v1/probe/batch`, { site: "vdc_mock", events: [] })).status,
+      ).toBe(400);
+
+      const events = Array.from({ length: 51 }, (_, index) => ({
+        ua: `bot-${index}`,
+        path: "/",
+      }));
+      expect(
+        (await post(`${server.url}/v1/probe/batch`, { site: "vdc_mock", events })).status,
+      ).toBe(400);
+    });
+  });
+
+  it("answers the real envelope for a valid check and 404 for a wrong token", async () => {
+    const checks: Array<{ valid: boolean; site: string }> = [];
+    await withServer(
+      { token: "vdc_ok", onCheck: (valid, site) => checks.push({ valid, site }) },
+      async (server) => {
+        const accepted = await post(`${server.url}/v1/probe/check`, { site: "vdc_ok" });
+
+        expect(accepted.status).toBe(200);
+        expect(accepted.headers.get("content-type")).toBe("application/json");
+        expect(await accepted.json()).toEqual({
+          code: "OK",
+          message: "Success",
+          data: { valid: true },
+        });
+
+        const rejected = await post(`${server.url}/v1/probe/check`, { site: "vdc_wrong" });
+
+        expect(rejected.status).toBe(404);
+        expect(checks).toEqual([
+          { valid: true, site: "vdc_ok" },
+          { valid: false, site: "vdc_wrong" },
+        ]);
+
+        // check 不是报告：done 只由 probe/batch 点亮。
+        const state = await Promise.race<"resolved" | "pending">([
+          server.done.then(() => "resolved"),
+          new Promise<"pending">((resolve) => {
+            setTimeout(() => resolve("pending"), 30);
+          }),
+        ]);
+        expect(state).toBe("pending");
+      },
+    );
+  });
+
+  it("accepts any non-empty site when no token is configured", async () => {
+    await withServer({}, async (server) => {
+      const response = await post(`${server.url}/v1/probe/check`, { site: "anything" });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        code: "OK",
+        message: "Success",
+        data: { valid: true },
+      });
+    });
+  });
+
+  it("requires a non-empty site on check", async () => {
+    await withServer({}, async (server) => {
+      expect((await post(`${server.url}/v1/probe/check`, {})).status).toBe(400);
+      expect((await post(`${server.url}/v1/probe/check`, { site: "  " })).status).toBe(400);
+    });
+  });
+
+  it("serves /health and 404s everything else", async () => {
+    await withServer({}, async (server) => {
+      const health = await fetch(`${server.url}/health`);
+
+      expect(health.status).toBe(200);
+      expect(await health.text()).toBe("ok");
+      expect((await fetch(`${server.url}/nope`)).status).toBe(404);
+      expect((await fetch(`${server.url}/v1/probe`)).status).toBe(404);
+    });
+  });
+
+  it("answers 400 for invalid JSON", async () => {
+    await withServer({}, async (server, events) => {
+      const response = await post(`${server.url}/v1/probe`, "{not json");
+
+      expect(response.status).toBe(400);
+      expect(events).toEqual([]);
+    });
+  });
+
+  it("answers 413 for a body over 64 KiB", async () => {
+    await withServer({}, async (server, events) => {
+      const response = await post(`${server.url}/v1/probe`, {
+        site: "vdc_mock",
+        ua: "x".repeat(70 * 1024),
+        path: "/",
+      });
+
+      expect(response.status).toBe(413);
+      expect(events).toEqual([]);
+    });
+  });
+});
+
+describe("agent-watch runMock", () => {
+  it("refuses a non-loopback host without --allow-remote", async () => {
+    const { io } = ioWith();
+    const options: MockOptions = {
+      host: "0.0.0.0",
+      port: 0,
+      json: false,
+      once: true,
+      quiet: true,
+      verbose: false,
+      allowRemote: false,
+    };
+
+    const error: unknown = await runMock(options, io).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(UsageError);
+    expect((error as Error).message).toContain("0.0.0.0");
+    expect((error as Error).message).toContain("no authentication");
+    expect((error as Error).message).toContain("--allow-remote");
+  });
+});

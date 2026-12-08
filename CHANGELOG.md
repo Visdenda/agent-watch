@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.7.0 — 2026-12-08
+
+### Added
+
+- **Probe CLI.** The package now ships an `agent-watch` bin (`npx @visdenda/agent-watch init`,
+  `check`, `mock`). The CLI is a separate ESM entry (`dist/cli.mjs`, Node 18+, shebang) and is not
+  part of any library entry or client bundle.
+- `init` detects the framework (Workers, Next, Astro, SvelteKit, Nuxt, React Router, Hono, Express,
+  Fastify, Koa, Bun, Deno), writes only new files or `// agent-watch:start` marker blocks, never
+  writes the token to source, and prints the secret step that remains. `--dry-run` prints the
+  plan without writing, `--yes` skips confirmation, `--force` overwrites a file without markers,
+  `--framework` overrides detection, and `--json` prints the plan as one document.
+- `check` verifies a site token (`VISDENDA_TOKEN` by default) with stable exit codes: `0` valid,
+  `1` invalid token or unverified site, `2` usage error or missing token, `3` collector unreachable
+  or timeout. `--json` prints the machine-readable result.
+- `mock` runs an in-memory loopback collector (`127.0.0.1:4319` by default) with `/v1/probe`,
+  `/v1/probe/batch` and `/v1/probe/check`, so local `wrangler dev` / `astro dev` can be verified
+  without the hosted collector. Supports `--once`, `--quiet`, `--json` and `--port 0`.
+- The tarball budget rises from 50 KB to a 60 KB hard cap to cover the CLI; the publish gate now
+  runs `dist/cli.mjs --help` / `--version` against the staged file.
+
+### Docs
+
+- Probe CLI guide: https://visdenda.com/docs/probe-cli (init, check, mock, options, exit codes).
+
+## 0.6.0 — 2026-12-08
+
+### Added
+
+- **Worker token resolver.** `wrapFetch` from `@visdenda/agent-watch/workers` now accepts
+  `token: (env: Env) => env.VISDENDA_TOKEN` as well as a string. The wrapper caches one probe
+  instance per resolved token, so secret rotation needs no isolate-level cache in user code. The
+  README and install guide show the complete `wrangler secret` + `app.fetch` snippet.
+- **Fail-open missing token.** The one-step `/workers` wrapper logs one warning naming
+  `tokenName` and calls the handler unwrapped when the resolver returns nothing; a missing secret
+  no longer 500s the Worker. `onMissingToken: "throw"` restores fail-fast. `createAgentWatch`
+  still throws at init for an empty literal.
+- **Standalone self-check.** `checkProbe(token | options)` and `verifyProbe(...)` are exported from
+  the root and `/workers` entries, so one-step `wrapFetch` users can verify a token without
+  creating an instance. They return the same `{ valid, reason }` result as `watch.check()`.
+- **Noise and volume controls.** `excludePrefixes` skips `/api`, `/v1`, `/mcp`, health checks and
+  similar paths by segment; `sample` keeps a fraction (number or `{ human, bot }`, where `human`
+  is a browser document navigation); `privacy: "ai-only"` drops the IP and keeps crawlers plus AI
+  referrals; `dryRun: true` logs the exact URL and JSON body without sending it.
+- **Typed fetch handler.** `FetchHandler<Env, Ctx>` names the two runtime positions instead of
+  `...args: any[]`; docs examples annotate `(request, env: Env, ctx: ExecutionContext)`.
+
+### Docs
+
+- Token model clarified: write-only ingest credential; anyone with it can add hits and burn the
+  cap but cannot read data; revoke is immediate and rotation keeps the old token for 30 days.
+- `/v1/probe` and `/v1/probe/batch` are documented as `204`; `/v1/probe/check` as `200` with
+  `{ "data": { "valid": true } }`, `404` when invalid.
+- Added a defaults table, a Worker blind-spots section (wrap only `fetch`; assets/run_worker_first,
+  Caching API, WAF), a bundle-impact note (~4 KB gzip for the `/workers` entry; 0 bytes client),
+  and a four-step AI visibility quickstart (probe, Markdown, robots.txt, llms.txt).
+
 ## 0.5.5 — 2026-11-30
 
 ### Docs

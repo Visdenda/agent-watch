@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { createAgentWatch } from "@visdenda/agent-watch";
+import { checkProbe, createAgentWatch, verifyProbe } from "@visdenda/agent-watch";
 
 /** 探针核心行为（crawler-directory T-k / EARS #15–#21）。 */
 
@@ -241,5 +241,139 @@ describe("agent-watch probe", () => {
     // 只跳过这三个精确端点：同前缀的普通路径照常上报。
     watch.probe({ ua: "GPTBot", path: "/v1/probes" });
     expect(calls).toHaveLength(1);
+  });
+
+  it("excludes business paths by segment prefix", () => {
+    const calls: Call[] = [];
+    const watch = createAgentWatch({
+      token: "vdc_test",
+      excludePrefixes: ["/api", "health/", "/"],
+      fetch: fakeFetch(calls),
+    });
+
+    // 先测尾斜杠归一：`health/` 变成 `/health`，命中 `/health` 但不命中 `/healthz`。
+    // `/` 在 normalize 里是显式「全排除」；本用例把它换成更窄的前缀，避免全空。
+    const scoped = createAgentWatch({
+      token: "vdc_test",
+      excludePrefixes: ["/api", "health/"],
+      fetch: fakeFetch(calls),
+    });
+    for (const path of ["/api", "/api/x", "/apiary", "/health", "/healthz", "/pricing"]) {
+      scoped.probe({ ua: "GPTBot", path });
+    }
+    // 手动 probe 的 path 可能带 query：前缀只看 pathname。
+    scoped.probe({ ua: "GPTBot", path: "/api?x=1" });
+    expect(calls.map((call) => bodyOf(call)?.path)).toEqual(["/apiary", "/healthz", "/pricing"]);
+
+    // `/` 命中一切：显式全排除是合法配置。
+    watch.probe({ ua: "GPTBot", path: "/anything" });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("samples with a deterministic seam and splits human/bot rates", () => {
+    const calls: Call[] = [];
+    const sampled = createAgentWatch({
+      token: "vdc_test",
+      sample: 0.5,
+      random: () => 0.4,
+      fetch: fakeFetch(calls),
+    });
+    sampled.probe({ ua: "GPTBot", path: "/a" });
+    expect(calls).toHaveLength(1);
+
+    const missed = createAgentWatch({
+      token: "vdc_test",
+      sample: 0.5,
+      random: () => 0.6,
+      fetch: fakeFetch(calls),
+    });
+    missed.probe({ ua: "GPTBot", path: "/b" });
+    expect(calls).toHaveLength(1);
+
+    const split = createAgentWatch({
+      token: "vdc_test",
+      skipBrowserNavigations: false,
+      sample: { human: 0, bot: 1 },
+      fetch: fakeFetch(calls),
+    });
+    split.probe({
+      ua: "Mozilla/5.0",
+      path: "/human",
+      headers: {
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+        accept: "text/html",
+      },
+    });
+    split.probe({ ua: "GPTBot", path: "/bot" });
+    expect(calls.map((call) => bodyOf(call)?.path)).toEqual(["/a", "/bot"]);
+  });
+
+  it("dryRun logs the exact batch payload without touching the network", () => {
+    const calls: Call[] = [];
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const watch = createAgentWatch({
+        token: "vdc_test",
+        dryRun: true,
+        fetch: fakeFetch(calls),
+      });
+      watch.probe({ ua: "GPTBot", path: "/pricing", status: 200 });
+
+      expect(calls).toHaveLength(0);
+      expect(info).toHaveBeenCalledTimes(1);
+      const logged = String(info.mock.calls[0]?.[0]);
+      expect(logged).toContain("[agent-watch] dry run");
+      expect(logged).toContain('"site":"vdc_test"');
+      expect(logged).toContain('"path":"/pricing"');
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("privacy ai-only drops the IP unless sendIp is explicit", () => {
+    const calls: Call[] = [];
+    const privateWatch = createAgentWatch({
+      token: "vdc_test",
+      privacy: "ai-only",
+      fetch: fakeFetch(calls),
+    });
+    privateWatch.probe({ ua: "GPTBot", ip: "203.0.113.7" });
+    expect(bodyOf(calls[0])).not.toHaveProperty("ip");
+
+    const override = createAgentWatch({
+      token: "vdc_test",
+      privacy: "ai-only",
+      sendIp: true,
+      fetch: fakeFetch(calls),
+    });
+    override.probe({ ua: "GPTBot", ip: "203.0.113.8" });
+    expect(bodyOf(calls[1])?.ip).toBe("203.0.113.8");
+  });
+
+  it("checks a token without creating an instance", async () => {
+    const calls: Call[] = [];
+    const ok = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(
+        JSON.stringify({ code: "OK", message: "Success", data: { valid: true } }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    }) as typeof fetch;
+
+    expect(await checkProbe({ token: "vdc_test", fetch: ok })).toEqual({ valid: true });
+    expect(calls[0]?.url).toBe("https://visdenda.com/v1/probe/check");
+    expect(bodyOf(calls[0])).toEqual({ site: "vdc_test" });
+    expect(await verifyProbe({ token: "vdc_test", fetch: ok })).toBe(true);
+
+    const missing = (async () => new Response(null, { status: 404 })) as typeof fetch;
+    expect(await checkProbe({ token: "vdc_test", fetch: missing })).toEqual({
+      valid: false,
+      reason: "invalid",
+    });
+    expect(await checkProbe("   ")).toEqual({ valid: false, reason: "invalid" });
   });
 });
