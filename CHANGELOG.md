@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.1 — 2026-12-08
+
+### Fixed
+
+- **`init` picks the Worker lane for Astro on Cloudflare.** When `wrangler.jsonc` / `wrangler.json`
+  / `wrangler.toml` `main` points at a user-owned entry file and the project has `astro` +
+  `@astrojs/cloudflare`, `init` plans the Workers `wrapFetch` entry instead of `src/middleware.ts`:
+  the entry sees `/v1`, `/api` and cached HTML that Astro middleware never sees, and wiring both
+  lanes counts every hit twice. The plan warns explicitly, and an entry that already imports the
+  package is reported so no second wrap is added.
+- **Generated wiring reads `VISDENDA_TOKEN` from the environment.** Workers keep the per-request
+  resolver; Next, Astro, SvelteKit (`$env/dynamic/private`), Nuxt, React Router, Bun and Deno read
+  the environment first and keep the placeholder only as a fallback. Hono and the manual snippet
+  still use the placeholder, as documented.
+- **Package manager detection walks to the workspace root.** `pnpm-lock.yaml`,
+  `pnpm-workspace.yaml`, a `packageManager` field and other lockfiles above the project directory
+  are found, so a monorepo app reports pnpm/yarn/bun instead of defaulting to npm and prints the
+  matching install command.
+- **`mock` prints the useful fields.** The human event line carries `status` and `neg`;
+  `--verbose` prints each full payload (site token redacted) to stderr.
+
+### Docs
+
+- The site-token location is **Signals → Traffic** everywhere; the console guide also points at
+  the current `Pages → Demand` path instead of the retired Search nav.
+
 ## 0.7.0 — 2026-12-08
 
 ### Added
