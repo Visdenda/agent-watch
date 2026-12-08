@@ -28,8 +28,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Roadmap 1.0 gate: the published tarball stays at or below 50 KB. */
-const MAX_TARBALL_BYTES = 50_000;
+/**
+ * Same budget as `packages/agent-watch/publish.mjs` (60 KiB since 0.7 raised it for
+ * the CLI). Keep the two in step: publish.mjs builds and rejects the tarball first,
+ * and this gate asserts the artifact every adapter example installs.
+ */
+const MAX_TARBALL_BYTES = 60 * 1024;
 
 const here = dirname(fileURLToPath(import.meta.url));
 // 两种布局都要能跑：私有 monorepo（本文件在 examples/agent-watch-adapters/，
