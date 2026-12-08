@@ -228,6 +228,79 @@ describe("agent-watch mock server", () => {
 });
 
 describe("agent-watch runMock", () => {
+  /** 启动 `--once` server，等 listening 行拿到端口后再发请求。 */
+  const runMockOnce = async (
+    overrides: Partial<MockOptions> = {},
+  ): Promise<{
+    url: string;
+    run: Promise<number>;
+    stdout: string[];
+    stderr: string[];
+  }> => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    let resolveUrl!: (url: string) => void;
+    const listening = new Promise<string>((resolve) => {
+      resolveUrl = resolve;
+    });
+    const { io } = ioWith({
+      stdout: (text) => {
+        stdout.push(text);
+        const match = /Listening on (http:\/\/\S+)/.exec(text);
+        if (match?.[1]) resolveUrl(match[1]);
+      },
+      stderr: (text) => stderr.push(text),
+    });
+    const options: MockOptions = {
+      host: "127.0.0.1",
+      port: 0,
+      json: false,
+      once: true,
+      quiet: false,
+      verbose: false,
+      allowRemote: false,
+      ...overrides,
+    };
+    const run = runMock(options, io);
+    return { url: await listening, run, stdout, stderr };
+  };
+
+  it("prints path, status and neg in the human event line", async () => {
+    const { url, run, stdout } = await runMockOnce();
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_mock",
+      ua: "GPTBot",
+      path: "/pricing",
+      status: 200,
+      neg: "markdown",
+    });
+
+    await expect(run).resolves.toBe(0);
+    expect(stdout.join("")).toContain("/pricing  200  neg=markdown  GPTBot");
+  });
+
+  it("prints the full redacted payload with --verbose", async () => {
+    const { url, run, stderr } = await runMockOnce({ verbose: true });
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_secret_value",
+      ua: "ClaudeBot",
+      path: "/docs",
+      status: 304,
+      neg: "html",
+      ref: "https://example.com/guide",
+    });
+
+    await expect(run).resolves.toBe(0);
+    const output = stderr.join("");
+    expect(output).toContain('"status":304');
+    expect(output).toContain('"neg":"html"');
+    expect(output).toContain('"ref":"https://example.com/guide"');
+    expect(output).toContain('"site":"vdc_…"');
+    expect(output).not.toContain("vdc_secret_value");
+  });
+
   it("refuses a non-loopback host without --allow-remote", async () => {
     const { io } = ioWith();
     const options: MockOptions = {

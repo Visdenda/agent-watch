@@ -8,13 +8,30 @@ import type {
   InitOptions,
   InitPlan,
   ProjectDetection,
+  WorkerEntry,
 } from "./types";
 
 const PACKAGE_NAME = "@visdenda/agent-watch";
 const TOKEN_ENV = "VISDENDA_TOKEN";
 const TOKEN_PLACEHOLDER = "vdc_your_token";
+/** 控制台里站点令牌的位置（导航 2026-11 改为 Signals → Traffic）。 */
+const TOKEN_PATH = "Signals → Traffic";
 const MARKER_START = "// agent-watch:start";
 const MARKER_END = "// agent-watch:end";
+
+/** wrangler 配置按这个顺序读；只认第一个存在的文件。 */
+const WRANGLER_CONFIGS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] as const;
+/** `main` 落在这些目录时是 adapter/构建生成的入口，不是用户自己的 Worker。 */
+const GENERATED_ENTRY_DIRS = [
+  "dist",
+  "build",
+  ".output",
+  ".open-next",
+  ".next",
+  ".vercel",
+  ".wrangler",
+  "node_modules",
+] as const;
 
 type PackageManager = ProjectDetection["packageManager"];
 
@@ -90,10 +107,10 @@ const pathExists = async (path: string): Promise<boolean> => {
 };
 
 /** 缺失/不可读的 package.json 不是错误：项目可以完全手动接线。 */
-const readPackageJson = async (
-  root: string,
+const readPackageJsonAt = async (
+  dir: string,
 ): Promise<{ pkg: PackageJson | null; problem: string | null }> => {
-  const text = await readText(join(root, "package.json"));
+  const text = await readText(join(dir, "package.json"));
   if (text === null) return { pkg: null, problem: "package.json not found" };
   try {
     const parsed: unknown = JSON.parse(text);
@@ -124,37 +141,56 @@ const isPackageManager = (value: string): value is PackageManager =>
 /**
  * packageManager 字段优先，其次按锁文件出现顺序；都没有时回落到 npm。
  * 顺序是规格的一部分：bun 在 deno 之前，package-lock.json 最后。
+ *
+ * monorepo 的子目录（如 apps/site）通常没有自己的锁文件，所以向上找到仓库根：
+ * 每层先看 packageManager，再看锁文件，最近的一层胜出；遇到含 .git 的目录后停止。
  */
 const detectPackageManager = async (
   root: string,
   pkg: PackageJson | null,
   reasons: string[],
 ): Promise<PackageManager> => {
-  const declared = typeof pkg?.packageManager === "string" ? pkg.packageManager : null;
-  if (declared !== null) {
-    const name = declared.split("@")[0]?.trim() ?? "";
-    if (isPackageManager(name)) {
-      reasons.push(`packageManager ${declared}`);
-      return name;
-    }
-    reasons.push(`unrecognized packageManager ${declared}`);
-  }
-
   const lockfiles: ReadonlyArray<readonly [string, PackageManager]> = [
     ["pnpm-lock.yaml", "pnpm"],
+    ["pnpm-workspace.yaml", "pnpm"],
     ["yarn.lock", "yarn"],
     ["bun.lockb", "bun"],
     ["bun.lock", "bun"],
     ["deno.lock", "deno"],
     ["package-lock.json", "npm"],
   ];
-  for (const [file, manager] of lockfiles) {
-    if (await pathExists(join(root, file))) {
-      reasons.push(file);
-      return manager;
+
+  let dir = root;
+  let depth = 0;
+  while (depth < 10) {
+    const candidate = depth === 0 ? pkg : (await readPackageJsonAt(dir)).pkg;
+    const declared =
+      typeof candidate?.packageManager === "string" ? candidate.packageManager : null;
+    const where = depth === 0 ? "" : " (workspace root)";
+    if (declared !== null) {
+      const name = declared.split("@")[0]?.trim() ?? "";
+      if (isPackageManager(name)) {
+        reasons.push(`packageManager ${declared}${where}`);
+        return name;
+      }
+      reasons.push(`unrecognized packageManager ${declared}${where}`);
     }
+
+    for (const [file, manager] of lockfiles) {
+      if (await pathExists(join(dir, file))) {
+        reasons.push(`${file}${where}`);
+        return manager;
+      }
+    }
+
+    if (await pathExists(join(dir, ".git"))) break;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    depth += 1;
   }
-  reasons.push("no lockfile; defaulting to npm");
+
+  reasons.push("no package manager or lockfile found; defaulting to npm");
   return "npm";
 };
 
@@ -193,11 +229,44 @@ const frameworkMatch = (
 };
 
 /** 第一个匹配的框架胜出；文件类证据只用于 Workers / Bun / Deno。 */
+type FrameworkDetection = {
+  match: FrameworkMatch;
+  workerEntry: WorkerEntry | null;
+};
+
+const isGeneratedEntry = (path: string): boolean => {
+  const normalized = path.replace(/\\/g, "/");
+  if (normalized.includes("_worker")) return true;
+  return GENERATED_ENTRY_DIRS.some((dir) => normalized === dir || normalized.startsWith(`${dir}/`));
+};
+
+/**
+ * wrangler `main` 指向用户自己的源文件时，这个入口包住整个应用。
+ * 生成物（dist/_worker.js、.open-next/...、.wrangler/...）不算：那不是用户能改的入口。
+ */
+const detectWorkerEntry = async (root: string): Promise<WorkerEntry | null> => {
+  for (const config of WRANGLER_CONFIGS) {
+    const text = await readText(join(root, config));
+    if (text === null) continue;
+    const rawMain = config.endsWith(".toml")
+      ? /^\s*main\s*=\s*"([^"]+)"/m.exec(text)?.[1]
+      : /"main"\s*:\s*"([^"]+)"/.exec(text)?.[1];
+    const main = rawMain?.trim();
+    if (!main) return null;
+    const path = main.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (isGeneratedEntry(path)) return null;
+    if (!(await pathExists(join(root, path)))) return null;
+    const source = (await readText(join(root, path))) ?? "";
+    return { config, path, wired: source.includes(PACKAGE_NAME) };
+  }
+  return null;
+};
+
 const detectFramework = async (
   root: string,
   dependencies: Map<string, string>,
   packageManager: PackageManager,
-): Promise<FrameworkMatch> => {
+): Promise<FrameworkDetection> => {
   const orderedDependencies: ReadonlyArray<readonly [string, FrameworkId]> = [
     ["next", "next"],
     ["astro", "astro"],
@@ -212,46 +281,72 @@ const detectFramework = async (
     ["wrangler", "workers"],
     ["@cloudflare/workers-types", "workers"],
   ];
+  let match: FrameworkMatch | null = null;
   for (const [name, framework] of orderedDependencies) {
-    const match = frameworkMatch(dependencies, name, framework);
-    if (match !== null) return match;
+    match = frameworkMatch(dependencies, name, framework);
+    if (match !== null) break;
   }
+
+  const workerEntry = await detectWorkerEntry(root);
+
+  // Astro on Cloudflare with a user-owned Worker entry: the entry sees /v1, /api and
+  // cached HTML that Astro middleware never sees, and wiring both counts twice.
+  if (
+    match !== null &&
+    workerEntry !== null &&
+    match.framework === "astro" &&
+    dependencies.has("@astrojs/cloudflare")
+  ) {
+    return {
+      workerEntry,
+      match: {
+        framework: "workers",
+        version: null,
+        reason: `${workerEntry.config} main ${workerEntry.path}: the Worker entry wraps the Astro handler; report there instead of adding middleware`,
+      },
+    };
+  }
+
+  if (match !== null) return { match, workerEntry };
 
   for (const file of ["wrangler.jsonc", "wrangler.toml", "wrangler.json"]) {
     if (await pathExists(join(root, file))) {
-      return { framework: "workers", version: null, reason: file };
+      return { match: { framework: "workers", version: null, reason: file }, workerEntry };
     }
   }
 
   for (const file of ["bun.lockb", "bun.lock"]) {
     if (await pathExists(join(root, file))) {
-      return { framework: "bun", version: null, reason: file };
+      return { match: { framework: "bun", version: null, reason: file }, workerEntry };
     }
   }
   if (packageManager === "bun") {
-    return { framework: "bun", version: null, reason: "Bun-only project" };
+    return { match: { framework: "bun", version: null, reason: "Bun-only project" }, workerEntry };
   }
 
   for (const file of ["deno.json", "deno.jsonc", "deno.lock"]) {
     if (await pathExists(join(root, file))) {
-      return { framework: "deno", version: null, reason: file };
+      return { match: { framework: "deno", version: null, reason: file }, workerEntry };
     }
   }
 
   return {
-    framework: "manual",
-    version: null,
-    reason: "no framework dependency or config file matched",
+    workerEntry,
+    match: {
+      framework: "manual",
+      version: null,
+      reason: "no framework dependency or config file matched",
+    },
   };
 };
 
 export const detectProject = async (root: string): Promise<ProjectDetection> => {
   const reasons: string[] = [];
   try {
-    const { pkg, problem } = await readPackageJson(root);
+    const { pkg, problem } = await readPackageJsonAt(root);
     if (problem !== null) reasons.push(problem);
     const packageManager = await detectPackageManager(root, pkg, reasons);
-    const match = await detectFramework(root, dependenciesOf(pkg), packageManager);
+    const { match, workerEntry } = await detectFramework(root, dependenciesOf(pkg), packageManager);
     if (!reasons.includes(match.reason)) reasons.push(match.reason);
     return {
       root,
@@ -260,6 +355,7 @@ export const detectProject = async (root: string): Promise<ProjectDetection> => 
       version: match.version,
       packageManager,
       reasons,
+      workerEntry,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -270,6 +366,7 @@ export const detectProject = async (root: string): Promise<ProjectDetection> => 
       version: null,
       packageManager: "npm",
       reasons: [...reasons, `detection failed: ${message}`],
+      workerEntry: null,
     };
   }
 };
@@ -340,22 +437,50 @@ const planGeneratedFile = async (
 
 const nextSnippet = (
   exportName: "proxy" | "middleware",
-): string => `// Replace ${TOKEN_PLACEHOLDER} with your site token (Search → Sessions → Traffic).
+): string => `// Set ${TOKEN_ENV}, or replace ${TOKEN_PLACEHOLDER} as a last resort (${TOKEN_PATH}).
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { requestMiddleware } from "${PACKAGE_NAME}/next";
 
-const probe = requestMiddleware({ token: "${TOKEN_PLACEHOLDER}" });
+const probe = requestMiddleware({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 export function ${exportName}(request: NextRequest, event: NextFetchEvent) {
   probe(request, (task) => event.waitUntil(task));
   return NextResponse.next();
 }`;
 
-const ASTRO_SNIPPET = `// Replace ${TOKEN_PLACEHOLDER} with your site token (Search → Sessions → Traffic).
+const astroSnippet = (cloudflare: boolean): string => {
+  if (cloudflare) {
+    return `// Set ${TOKEN_ENV}, or replace ${TOKEN_PLACEHOLDER} as a last resort (${TOKEN_PATH}).
 import { defineMiddleware } from "astro:middleware";
 import { createAgentWatch } from "${PACKAGE_NAME}";
 
-const watch = createAgentWatch({ token: "${TOKEN_PLACEHOLDER}" });
+export const onRequest = defineMiddleware(async (context, next) => {
+  // @astrojs/cloudflare binds env per request; it does not exist at module load.
+  const token =
+    (context.locals.runtime?.env as { ${TOKEN_ENV}?: string } | undefined)?.${TOKEN_ENV} ??
+    "${TOKEN_PLACEHOLDER}";
+  const watch = createAgentWatch({ token });
+
+  const response = await next(); // MiddlewareNext returns a Response
+  watch.probe({
+    ua: context.request.headers.get("user-agent"),
+    path: new URL(context.request.url).pathname,
+    status: response.status,
+    ip: context.clientAddress,
+  });
+  return response;
+});`;
+  }
+
+  return `// Set ${TOKEN_ENV}, or replace ${TOKEN_PLACEHOLDER} as a last resort (${TOKEN_PATH}).
+import { defineMiddleware } from "astro:middleware";
+import { createAgentWatch } from "${PACKAGE_NAME}";
+
+const watch = createAgentWatch({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const response = await next(); // MiddlewareNext returns a Response
@@ -367,11 +492,15 @@ export const onRequest = defineMiddleware(async (context, next) => {
   });
   return response;
 });`;
+};
 
-const SVELTEKIT_SNIPPET = `// Replace ${TOKEN_PLACEHOLDER} with your site token (Search → Sessions → Traffic).
+const SVELTEKIT_SNIPPET = `// Set ${TOKEN_ENV}, or replace ${TOKEN_PLACEHOLDER} as a last resort (${TOKEN_PATH}).
+import { env } from "$env/dynamic/private";
 import { createAgentWatch } from "${PACKAGE_NAME}";
 
-const watch = createAgentWatch({ token: "${TOKEN_PLACEHOLDER}" });
+const watch = createAgentWatch({
+  token: env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 export const handle = async ({ event, resolve }) => {
   const response = await resolve(event);
@@ -384,10 +513,12 @@ export const handle = async ({ event, resolve }) => {
   return response;
 };`;
 
-const NUXT_SNIPPET = `// Replace ${TOKEN_PLACEHOLDER} with your site token (Search → Sessions → Traffic).
+const NUXT_SNIPPET = `// Set ${TOKEN_ENV}, or replace ${TOKEN_PLACEHOLDER} as a last resort (${TOKEN_PATH}).
 import { createAgentWatch } from "${PACKAGE_NAME}";
 
-const watch = createAgentWatch({ token: "${TOKEN_PLACEHOLDER}" });
+const watch = createAgentWatch({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 export default defineEventHandler((event) => {
   watch.probe({
@@ -397,23 +528,27 @@ export default defineEventHandler((event) => {
   });
 });`;
 
-const HONO_SNIPPET = `// Replace ${TOKEN_PLACEHOLDER} with your site token (Search → Sessions → Traffic).
+const HONO_SNIPPET = `// Replace ${TOKEN_PLACEHOLDER} with your site token (${TOKEN_PATH}).
 import { contextMiddleware } from "${PACKAGE_NAME}/hono";
 
 export const agentWatch = contextMiddleware({ token: "${TOKEN_PLACEHOLDER}" });`;
 
-const EXPRESS_SNIPPET = `// Set ${TOKEN_ENV}, or replace the ${TOKEN_PLACEHOLDER} fallback (Search → Sessions → Traffic).
+const EXPRESS_SNIPPET = `// Set ${TOKEN_ENV}, or replace the ${TOKEN_PLACEHOLDER} fallback (${TOKEN_PATH}).
 import { nodeMiddleware } from "${PACKAGE_NAME}/node";
 
-export const agentWatch = nodeMiddleware({ token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}" });`;
+export const agentWatch = nodeMiddleware({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});`;
 
 const KOA_SNIPPET = EXPRESS_SNIPPET;
 
-const FASTIFY_SNIPPET = `// Set ${TOKEN_ENV}, or replace the ${TOKEN_PLACEHOLDER} fallback (Search → Sessions → Traffic).
+const FASTIFY_SNIPPET = `// Set ${TOKEN_ENV}, or replace the ${TOKEN_PLACEHOLDER} fallback (${TOKEN_PATH}).
 import { nodeMiddleware } from "${PACKAGE_NAME}/node";
 import type { FastifyInstance } from "fastify";
 
-const probe = nodeMiddleware({ token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}" });
+const probe = nodeMiddleware({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 export function registerAgentWatch(app: FastifyInstance): void {
   app.addHook("onRequest", (request, reply, done) => {
@@ -441,15 +576,23 @@ export default {
   // Keep queue(), scheduled() and alarm() outside the wrapper.
 } satisfies ExportedHandler<Env>;`;
 
-const FETCH_LITERAL_WIRING = `import { wrapFetch } from "${PACKAGE_NAME}/workers";
+const fetchWiring = (runtime: "bun" | "deno"): string => {
+  const token = runtime === "deno" ? `Deno.env.get("${TOKEN_ENV}")` : `process.env.${TOKEN_ENV}`;
+  return `import { wrapFetch } from "${PACKAGE_NAME}/workers";
 
 export default {
-  fetch: wrapFetch({ token: "${TOKEN_PLACEHOLDER}" }, (request) => fetch(request)),
+  fetch: wrapFetch(
+    { token: ${token} ?? "${TOKEN_PLACEHOLDER}" },
+    (request) => fetch(request),
+  ),
 };`;
+};
 
 const REACT_ROUTER_WIRING = `import { createAgentWatch } from "${PACKAGE_NAME}";
 
-const watch = createAgentWatch({ token: "${TOKEN_PLACEHOLDER}" });
+const watch = createAgentWatch({
+  token: process.env.${TOKEN_ENV} ?? "${TOKEN_PLACEHOLDER}",
+});
 
 // app/root.tsx — React Router 7.9+ with future.v8_middleware (default in v8).
 export const middleware = [
@@ -466,6 +609,7 @@ export const middleware = [
 
 const MANUAL_WIRING = `import { createAgentWatch } from "${PACKAGE_NAME}";
 
+// Replace ${TOKEN_PLACEHOLDER} with your site token (${TOKEN_PATH}).
 const watch = createAgentWatch({ token: "${TOKEN_PLACEHOLDER}" });
 
 watch.probe({
@@ -480,13 +624,16 @@ const tokenStep = (framework: FrameworkId): string => {
   if (framework === "workers") {
     return `wrangler secret put ${TOKEN_ENV}\n# local: add ${TOKEN_ENV}=... to .dev.vars (never commit it)`;
   }
-  if (framework === "express" || framework === "koa" || framework === "fastify") {
-    return `Get the site token from Search → Sessions → Traffic, then set ${TOKEN_ENV} in your secret manager or environment; the generated helper reads it (never commit the token).`;
+  if (framework === "hono") {
+    return `Get the site token from ${TOKEN_PATH}, then replace ${TOKEN_PLACEHOLDER} in the generated helper (or read it from your runtime env before calling contextMiddleware); never commit the token.`;
   }
-  return `Get the site token from Search → Sessions → Traffic, then replace ${TOKEN_PLACEHOLDER} in the generated code or snippet (or load it from your platform's secret store); never commit it.`;
+  if (framework !== "manual") {
+    return `Get the site token from ${TOKEN_PATH}, then set ${TOKEN_ENV} in your environment or secret store; the generated code reads it and falls back to ${TOKEN_PLACEHOLDER} only when it is absent (never commit the token).`;
+  }
+  return `Get the site token from ${TOKEN_PATH}, then replace ${TOKEN_PLACEHOLDER} in the generated code or snippet; never commit it.`;
 };
 
-const wiringStep = (framework: FrameworkId): string | null => {
+const wiringStep = (framework: FrameworkId, entry: WorkerEntry | null): string | null => {
   switch (framework) {
     case "hono":
       return `Add the middleware to your Hono app:\napp.use("*", agentWatch);`;
@@ -497,11 +644,14 @@ const wiringStep = (framework: FrameworkId): string | null => {
     case "fastify":
       return `Register the hooks before your routes:\nregisterAgentWatch(app);`;
     case "workers":
-      return `Wrap your Worker entry with wrapFetch:\n${WORKERS_WIRING}`;
+      if (entry?.wired) {
+        return `Worker entry ${entry.path} already imports ${PACKAGE_NAME}; keep the single wrap and do not add a second one.`;
+      }
+      return `Wrap your Worker entry${entry === null ? "" : ` (${entry.path})`} with wrapFetch:\n${WORKERS_WIRING}`;
     case "bun":
-      return `Wrap your Bun fetch handler with wrapFetch:\n${FETCH_LITERAL_WIRING}`;
+      return `Wrap your Bun fetch handler with wrapFetch:\n${fetchWiring("bun")}`;
     case "deno":
-      return `Wrap your Deno fetch handler with wrapFetch:\n${FETCH_LITERAL_WIRING}`;
+      return `Wrap your Deno fetch handler with wrapFetch:\n${fetchWiring("deno")}`;
     case "react-router":
       return `Add this middleware to app/root.tsx (React Router 7.9+ with future.v8_middleware):\n${REACT_ROUTER_WIRING}`;
     case "manual":
@@ -517,6 +667,7 @@ const planFiles = async (
   version: string | null,
   root: string,
   force: boolean,
+  dependencies: Map<string, string>,
 ): Promise<InitFilePlan[]> => {
   switch (framework) {
     case "next": {
@@ -532,7 +683,14 @@ const planFiles = async (
       ];
     }
     case "astro":
-      return [await planGeneratedFile(root, "src/middleware.ts", ASTRO_SNIPPET, force)];
+      return [
+        await planGeneratedFile(
+          root,
+          "src/middleware.ts",
+          astroSnippet(dependencies.has("@astrojs/cloudflare")),
+          force,
+        ),
+      ];
     case "sveltekit":
       return [await planGeneratedFile(root, "src/hooks.server.ts", SVELTEKIT_SNIPPET, force)];
     case "nuxt":
@@ -566,9 +724,11 @@ export const buildInitPlan = async (
 
   const framework = options.framework ?? detection.framework;
   const version = framework === detection.framework ? detection.version : null;
-  const files = await planFiles(framework, version, detection.root, options.force);
-  const { pkg } = await readPackageJson(detection.root);
-  const installed = dependenciesOf(pkg).has(PACKAGE_NAME);
+  const { pkg } = await readPackageJsonAt(detection.root);
+  const dependencies = dependenciesOf(pkg);
+  const files = await planFiles(framework, version, detection.root, options.force, dependencies);
+  const installed = dependencies.has(PACKAGE_NAME);
+  const entry = detection.workerEntry ?? null;
 
   const steps: string[] = [];
   if (!installed) steps.push(INSTALL_COMMANDS[detection.packageManager]);
@@ -582,7 +742,7 @@ export const buildInitPlan = async (
     }
   }
 
-  const wiring = wiringStep(framework);
+  const wiring = wiringStep(framework, entry);
   if (wiring !== null) steps.push(wiring);
 
   steps.push(`Run npx ${PACKAGE_NAME} check after deploy.`);
@@ -606,6 +766,19 @@ export const buildInitPlan = async (
       "Next.js middleware is request-only: the response does not exist yet, so these hits report without a status.",
     );
   }
+  if (framework === "workers" && entry !== null) {
+    const astroOnCloudflare = dependencies.has("astro") && dependencies.has("@astrojs/cloudflare");
+    warnings.push(
+      astroOnCloudflare
+        ? `Detected an existing Worker entry (${entry.config} → ${entry.path}). Wrap that entry with wrapFetch and do not also add Astro middleware: middleware runs inside Astro, misses routes handled before it and cached HTML, and both lanes count every hit twice.`
+        : `Detected an existing Worker entry (${entry.config} → ${entry.path}). Wrap that entry with wrapFetch once and keep queue(), scheduled() and alarm() outside the wrapper.`,
+    );
+    if (entry.wired) {
+      warnings.push(
+        `${entry.path} already imports ${PACKAGE_NAME}; keep the existing wrap and do not add a second one.`,
+      );
+    }
+  }
   for (const file of files) {
     if (file.action === "manual") {
       warnings.push(
@@ -616,7 +789,9 @@ export const buildInitPlan = async (
   const plannedText = [...files.map((file) => file.content ?? ""), ...steps].join("\n");
   if (plannedText.includes(TOKEN_PLACEHOLDER)) {
     warnings.push(
-      `Generated code contains the placeholder token ${TOKEN_PLACEHOLDER}; replace it with your site token before deploying.`,
+      framework === "manual" || framework === "hono"
+        ? `Generated code contains the placeholder token ${TOKEN_PLACEHOLDER}; replace it with your site token before deploying.`
+        : `Generated code falls back to the placeholder token ${TOKEN_PLACEHOLDER} when ${TOKEN_ENV} is absent; set ${TOKEN_ENV} (or replace the placeholder) before deploying.`,
     );
   }
   if (framework === "manual") {

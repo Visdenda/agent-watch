@@ -256,7 +256,12 @@ export const startMockServer = async (options: MockServerOptions): Promise<MockS
 const describeEvent = (event: MockEvent): string => {
   const ua = typeof event.payload.ua === "string" ? event.payload.ua : "unknown UA";
   const path = typeof event.payload.path === "string" ? event.payload.path : "/";
-  return `${path}  ${ua}`;
+  const status = typeof event.payload.status === "number" ? `  ${event.payload.status}` : "";
+  const neg =
+    event.payload.neg === "html" || event.payload.neg === "markdown"
+      ? `  neg=${event.payload.neg}`
+      : "";
+  return `${path}${status}${neg}  ${ua}`;
 };
 
 /** 终端/日志里不回显完整 site token；前缀足够确认是哪一把。 */
@@ -302,6 +307,12 @@ export const runMock = async (options: MockOptions, io: CliIO): Promise<number> 
     port: options.port,
     token: options.token,
     onEvent: (event) => {
+      if (options.verbose) {
+        // stderr keeps stdout parseable; the site token is redacted like JSON mode.
+        io.stderr(
+          `${JSON.stringify({ kind: event.type, payload: redactSite(event.payload), receivedAt: event.receivedAt })}\n`,
+        );
+      }
       if (options.quiet) return;
       if (options.json) {
         // 事件种类放 kind：外层 type 已用于行类型（listening/event/check）。

@@ -146,6 +146,36 @@ describe("detectProject", () => {
     expect(detection.packageManager).toBe("pnpm");
     expect(detection.reasons).toContain("package.json not found");
   });
+
+  it("finds the package manager at the workspace root", async () => {
+    const workspace = await makeRoot();
+    await writeJson(workspace, "package.json", { packageManager: "pnpm@10.0.0" });
+    await writeText(workspace, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    await writeText(workspace, "pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    const app = join(workspace, "apps", "web");
+    await mkdir(app, { recursive: true });
+    await writeJson(app, "package.json", { dependencies: { next: "16.0.0" } });
+
+    const detection = await detectProject(app);
+
+    expect(detection.packageManager).toBe("pnpm");
+    expect(detection.reasons).toContain("packageManager pnpm@10.0.0 (workspace root)");
+    const plan = await buildInitPlan(detection, options());
+    expect(plan.steps[0]).toBe("pnpm add @visdenda/agent-watch");
+  });
+
+  it("treats pnpm-workspace.yaml as pnpm evidence", async () => {
+    const workspace = await makeRoot();
+    await writeText(workspace, "pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    const app = join(workspace, "apps", "web");
+    await mkdir(app, { recursive: true });
+    await writeJson(app, "package.json", { dependencies: { express: "4.21.0" } });
+
+    const detection = await detectProject(app);
+
+    expect(detection.packageManager).toBe("pnpm");
+    expect(detection.reasons).toContain("pnpm-workspace.yaml (workspace root)");
+  });
 });
 
 describe("buildInitPlan", () => {
@@ -162,6 +192,7 @@ describe("buildInitPlan", () => {
     expect(plan.files[0].content).toContain("// agent-watch:end");
     expect(plan.files[0].content).toContain("export function proxy");
     expect(plan.files[0].content).toContain("@visdenda/agent-watch/next");
+    expect(plan.files[0].content).toContain('process.env.VISDENDA_TOKEN ?? "vdc_your_token"');
     expect(plan.visibility).toBe("request-only");
     expect(plan.status).toBe("ready");
     expect(plan.steps[0]).toBe("npm install @visdenda/agent-watch");
@@ -190,8 +221,68 @@ describe("buildInitPlan", () => {
 
     expect(plan.files[0]).toMatchObject({ path: "src/middleware.ts", action: "create" });
     expect(plan.files[0].content).toContain("astro:middleware");
+    expect(plan.files[0].content).toContain('process.env.VISDENDA_TOKEN ?? "vdc_your_token"');
     expect(plan.visibility).toBe("status");
     expect(plan.status).toBe("ready");
+  });
+
+  it("reads the runtime env for Astro on Cloudflare without a custom entry", async () => {
+    const root = await makeRoot();
+    await writeJson(root, "package.json", {
+      dependencies: { astro: "7.0.0", "@astrojs/cloudflare": "14.0.0" },
+    });
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options());
+
+    expect(detection.framework).toBe("astro");
+    expect(plan.files[0]?.content).toContain("context.locals.runtime?.env");
+    expect(plan.files[0]?.content).toContain('"vdc_your_token"');
+  });
+
+  it("prefers a user-owned Worker entry over Astro middleware", async () => {
+    const root = await makeRoot();
+    await writeJson(root, "package.json", {
+      dependencies: { astro: "7.0.0", "@astrojs/cloudflare": "14.0.0" },
+    });
+    await writeText(root, "wrangler.jsonc", '{\n  "main": "./src/worker.ts"\n}\n');
+    await writeText(root, "src/worker.ts", "export default { fetch: () => new Response('ok') };\n");
+
+    const detection = await detectProject(root);
+
+    expect(detection.framework).toBe("workers");
+    expect(detection.workerEntry).toMatchObject({
+      config: "wrangler.jsonc",
+      path: "src/worker.ts",
+      wired: false,
+    });
+
+    const plan = await buildInitPlan(detection, options());
+    expect(plan.files).toEqual([]);
+    expect(plan.steps.some((step) => step.includes("wrapFetch"))).toBe(true);
+    expect(
+      plan.warnings.some((warning) => warning.includes("do not also add Astro middleware")),
+    ).toBe(true);
+  });
+
+  it("does not tell an already wired Worker entry to wrap twice", async () => {
+    const root = await makeRoot();
+    await writeJson(root, "package.json", {
+      dependencies: { astro: "7.0.0", "@astrojs/cloudflare": "14.0.0" },
+    });
+    await writeText(root, "wrangler.jsonc", '{"main":"src/worker.ts"}\n');
+    await writeText(
+      root,
+      "src/worker.ts",
+      'import { wrapFetch } from "@visdenda/agent-watch/workers";\nexport default { fetch: wrapFetch({ token: "x" }, (request) => fetch(request)) };\n',
+    );
+
+    const detection = await detectProject(root);
+
+    expect(detection.workerEntry?.wired).toBe(true);
+    const plan = await buildInitPlan(detection, options());
+    expect(plan.warnings.some((warning) => warning.includes("already imports"))).toBe(true);
+    expect(plan.steps.some((step) => step.includes("do not add a second one"))).toBe(true);
   });
 
   it("creates server/middleware/agent-watch.ts for Nuxt", async () => {

@@ -22,4 +22,5 @@ export type {
   MockServer,
   MockServerOptions,
   ProjectDetection,
+  WorkerEntry,
 } from "./types";

@@ -19,6 +19,16 @@ export type FrameworkId =
   | "deno"
   | "manual";
 
+/** 用户自己的 Worker 入口（wrangler `main` 指向的源文件），不是 adapter 生成物。 */
+export type WorkerEntry = {
+  /** wrangler 配置文件名（wrangler.jsonc / wrangler.json / wrangler.toml）。 */
+  config: string;
+  /** 入口文件，相对项目根。 */
+  path: string;
+  /** 入口已经 import 了探针包，再包一层会双计。 */
+  wired: boolean;
+};
+
 export type ProjectDetection = {
   root: string;
   framework: FrameworkId;
@@ -27,6 +37,8 @@ export type ProjectDetection = {
   packageManager: "npm" | "pnpm" | "yarn" | "bun" | "deno";
   /** 检测依据（给 --verbose / 故障排查用，不是承诺）。 */
   reasons: string[];
+  /** 检测到用户自有的 Worker 入口时存在：它包住了整个应用，优先在入口上报。 */
+  workerEntry?: WorkerEntry | null;
 };
 
 export type InitFileAction = "create" | "update" | "unchanged" | "manual";

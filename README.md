@@ -93,7 +93,7 @@ AI crawlers do not run JavaScript, so page tags never see them. The probe runs o
 where the request actually arrives. Send one `POST /v1/probe` per request, fire-and-forget:
 network failures, timeouts and non-2xx responses are swallowed — the probe never breaks a page.
 
-Get the site token from **Search → Sessions → Traffic**. Treat it as a **write-only ingest
+Get the site token from **Signals → Traffic**. Treat it as a **write-only ingest
 credential**, not a read key:
 
 - Anyone holding it can add hits for this site, consume the daily probe cap and pollute the
@@ -455,6 +455,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
 });
 ```
 
+On Astro for Cloudflare with your own Worker entry (`wrangler.jsonc` `main`), wrap that entry
+with `wrapFetch` (the Workers shape above) instead of adding middleware: the entry sees routes
+handled before Astro and cached HTML, and wiring both counts every hit twice. `init` detects this
+and plans the Workers lane.
+
 ```ts
 // SvelteKit — src/hooks.server.ts
 import { createAgentWatch } from "@visdenda/agent-watch";
@@ -580,7 +585,7 @@ one. The Markdown middleware has its own, smaller failure surface.
 | Collector answers non-2xx (400 invalid payload, 413 body too large, 5xx)                                   | The report is dropped; no retry.                                                                                                              | `onError({ path, status })`; `debug` writes one warning; the SDK cannot see what the collector stored.                                                                                                    |
 | Token is wrong/revoked, or the site is unverified                                                          | `/v1/probe` still answers `204` and stores nothing, so the SDK sees success.                                                                  | No `onError` or `debug`. `watch.check()` returns `{ valid: false, reason: "invalid" }` (the check endpoint answers `404`); `verify()` returns `false`. This is the "installed, no error, zero data" case. |
 | Token missing at runtime (`/workers` resolver)                                                             | One `console.warn` naming `tokenName`; the wrapper calls your handler unwrapped and reports nothing. `onMissingToken: "throw"` fails instead. | The warning; `createAgentWatch` still throws at init for an empty literal.                                                                                                                                |
-| Daily event cap reached (2,000 free / 20,000 paid)                                                         | The server stops writing and still answers `204`; the excess events are gone. The console marks the window as a lower bound.                  | Dashboard (Search → Sessions → Traffic). There is no client-side signal by design.                                                                                                                        |
+| Daily event cap reached (2,000 free / 20,000 paid)                                                         | The server stops writing and still answers `204`; the excess events are gone. The console marks the window as a lower bound.                  | Dashboard (Signals → Traffic). There is no client-side signal by design.                                                                                                                                  |
 | Distinct-path cap reached (500 / 5,000)                                                                    | New paths go to the overflow bucket instead of new rows; already-seen paths keep counting.                                                    | The console shows the path-overflow count; the SDK does not see a status.                                                                                                                                 |
 | Batch flush fails                                                                                          | That chunk is dropped, never retried; other chunks in the same flush still send. An isolate recycle loses the buffer.                         | `onError({ path: "/v1/probe/batch", status?, error?, events })`; `watch.flush()` resolves after the attempt, not after success.                                                                           |
 | Two SDK instances (ESM + CJS in one process) or two lanes (origin probe + edge observer)                   | If both are wired, both report and nothing dedupes them; with batching, each instance has its own buffer.                                     | Hit counts roughly double. `check()` cannot detect it; keep one module system and one lane per site.                                                                                                      |

@@ -25,7 +25,7 @@ Options:
   -h, --help     Show help (works at any depth)
   -v, --version  Print the version
       --json     Machine-readable output
-      --verbose  Print the resolved endpoint, host or detection evidence to stderr
+      --verbose  Print detection evidence, the resolved endpoint/host, or raw mock payloads to stderr
 
 Examples:
   npx @visdenda/agent-watch init
@@ -55,6 +55,8 @@ Behavior:
   - Existing files are never edited unless they contain "// agent-watch:start".
   - A missing framework produces a manual plan; it does not guess.
   - The token is never written to source. Worker projects get a secret command.
+  - Generated helpers read VISDENDA_TOKEN from the environment; the placeholder is a fallback.
+  - Your own Worker entry (wrangler "main") wins over framework middleware.
 
 Examples:
   npx @visdenda/agent-watch init
@@ -103,7 +105,7 @@ Options:
       --quiet             Do not print individual reports
       --json              NDJSON: {"type":"listening",...} then {"type":"event",...}
       --allow-remote      Allow a non-loopback bind (dev only; no authentication)
-      --verbose           Print the resolved host and token mode to stderr
+      --verbose           Print the host, token mode and each raw payload to stderr
 
 Examples:
   npx @visdenda/agent-watch mock
