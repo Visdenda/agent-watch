@@ -146,7 +146,7 @@ describe("agent-watch report --with-citations", () => {
     const calls: CapturedCall[] = [];
     const { io, out, err } = ioWith({ fetch: routedFetch(calls) });
 
-    const code = await runReport(reportOptions(), io);
+    const code = await runReport(reportOptions({ verbose: true }), io);
 
     expect(code).toBe(0);
     const markdown = out.join("");
@@ -159,7 +159,8 @@ describe("agent-watch report --with-citations", () => {
     expect(markdown).toContain("| /pricing | 4 | — |");
     // 竞品同名路径不并入本站引用。
     expect(markdown).not.toContain("cited 9");
-    expect(err).toEqual([]);
+    expect(err.join("")).toContain("endpoint: https://visdenda.com");
+    expect(err.join("")).not.toContain(API_KEY);
 
     const geoCall = calls.find((call) => call.url.includes("/geo?"));
     expect(geoCall).toBeDefined();
@@ -172,6 +173,19 @@ describe("agent-watch report --with-citations", () => {
       Authorization: `Bearer ${API_KEY}`,
       Accept: "application/json",
     });
+  });
+
+  it("keeps the citation summary without the per-row tables by default", async () => {
+    const { io, out } = ioWith({ fetch: routedFetch([]) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    const markdown = out.join("");
+    expect(markdown).toContain("GEO citations: 1 pages cited in the window.");
+    // 没打印 Top paths 表时不能说「1 shown」。
+    expect(markdown).not.toContain("(1 shown)");
+    expect(markdown).not.toContain("## Top paths");
+    expect(markdown).not.toContain("## Demand rows");
   });
 
   it("fails soft on a 403 GEO response and keeps the traffic report", async () => {

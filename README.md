@@ -77,11 +77,14 @@ npx @visdenda/agent-watch explain /offline-fallback
   package stays zero-dependency).
 - `report` reads the AI traffic summary over the read API. It needs a read API key
   (`VISDENDA_API_KEY` or `--api-key`, issued as `sk_...`) and a site id (`VISDENDA_SITE` or
-  `--site`); `--days` accepts `7`, `28` or `30` (default `7`). Output is Markdown by default, one
-  JSON document with `--json`. `--with-citations` adds the same-window GEO citation join; a GEO
-  read failure is reported as a note and never fails the traffic report. `--with-referrals` prints
-  the traffic response's AI referral block: `referrer`-observed clicks as the headline, UTM-only
-  clicks separately as a self-declared signal, and pre-provenance rows as historical.
+  `--site`); `--days` accepts `7`, `28` or `30` (default `7`). The Markdown report leads with up to
+  three next actions and a compact summary; `--verbose` adds the per-row demand, top-path and
+  crawler tables plus the robots-violation list. Output is Markdown by default, one JSON document
+  with `--json`.
+  `--with-citations` adds the same-window GEO citation join; a GEO read failure is reported as a
+  note and never fails the traffic report. `--with-referrals` prints the traffic response's AI
+  referral block: `referrer`-observed clicks as the headline, UTM-only clicks separately as a
+  self-declared signal, and pre-provenance rows as historical.
 - `explain <path>` filters the same read to one URL: crawler hits plus the demand rows that mention
   that path. It takes the same key, site, window and output options, including `--with-citations`;
   a path with no matching demand row is a valid answer and exits `0`.
@@ -290,15 +293,24 @@ npx @visdenda/agent-watch explain /offline-fallback
 signals (with GSC impressions and clicks when cached), crawler hits by agent, and robots violations.
 `--days` accepts `7`, `28` or `30` (default `7`); output is Markdown by default and one JSON document
 with `--json`.
+The Markdown report leads with `## Next actions`: up to three lines that name the path, the count and
+the evidence (`Fix /pricing — 12 requests failed with a server error`), followed by the answer,
+demand and crawler hit counts. When the response carries no actions the report says
+`No action needed in this window.`; against a backend that predates the block it says
+`Next actions unavailable (older backend).` and still prints the rest of the report. The per-row
+demand, top-path and crawler tables plus the robots-violation list are opt-in with `--verbose`,
+which also keeps the endpoint and site diagnostic lines on stderr. `--json` adds `summary` and
+`nextActions` at the top level and keeps every existing key; an older backend yields `summary: null`
+and `nextActions: []`.
 `explain <path>` applies the same read to one URL and filters the demand signals to that path; no
 matching row is a valid answer (exit `0`), not an error. `--endpoint` (or `VISDENDA_ENDPOINT`) moves
 both commands to another read API.
 
-`--with-citations` adds a same-window GEO citation join to either command: the top-paths table gains
-a `Citations` column, demand rows show `cited N`, and `explain` says whether the path was cited or
-is simply outside the top cited pages. The join is fail-soft — a missing key scope, a 404 or a
-network error becomes a note and the traffic report still succeeds. Citation counts are sampled
-answers, not rankings or a visibility score.
+`--with-citations` adds a same-window GEO citation join to either command: with `--verbose` the
+top-paths table gains a `Citations` column, demand rows show `cited N`, and `explain` says whether
+the path was cited or is simply outside the top cited pages. The join is fail-soft — a missing key
+scope, a 404 or a network error becomes a note and the traffic report still succeeds. Citation counts
+are sampled answers, not rankings or a visibility score.
 
 `--with-referrals` prints the same-window AI referral block. The headline is `referrer`-observed:
 requests whose `Referer` host is a known AI host. Clicks that only carry `utm_source` are shown as

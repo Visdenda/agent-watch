@@ -123,6 +123,37 @@ const referralsFixture = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+/** 2026-12-14 起的顶层结论块；base fixture 没有它，等价于旧后端。 */
+const aiAccessFixture = () => ({
+  summary: { hits: 120, unserved: 36, unservedPct: 0.3 },
+  nextActions: [
+    {
+      kind: "fix_crawler_error",
+      path: "/checkout",
+      hits: 12,
+      agents: ["GPTBot", "ClaudeBot", "PerplexityBot", "OAI-SearchBot"],
+      lastSeen: "2026-12-13",
+      samples: null,
+    },
+    {
+      kind: "unblock_crawler",
+      path: "/pricing",
+      hits: 1,
+      agents: ["GPTBot"],
+      lastSeen: "2026-12-12",
+      samples: null,
+    },
+    {
+      kind: "create_or_redirect_page",
+      path: "/docs/missing",
+      hits: 1,
+      agents: [],
+      lastSeen: null,
+      samples: null,
+    },
+  ],
+});
+
 const envelope = (data: unknown = fixture()): string =>
   JSON.stringify({ code: "OK", message: "Success", data });
 
@@ -173,23 +204,27 @@ const explainOptions = (overrides: Partial<ExplainOptions> = {}): ExplainOptions
 });
 
 describe("agent-watch report", () => {
-  it("prints the Markdown summary from the agents view", async () => {
+  it("prints the Markdown summary and tables with --verbose", async () => {
     const calls: CapturedCall[] = [];
     const { io, out, err } = ioWith({ fetch: fakeFetch(calls, 200, envelope()) });
 
-    const code = await runReport(reportOptions(), io);
+    const code = await runReport(reportOptions({ verbose: true }), io);
 
     expect(code).toBe(0);
     const markdown = out.join("");
     expect(markdown).toContain("# AI traffic — example.com (28d, 2026-11-17..2026-12-14)");
     expect(markdown).toContain("Answer requests: 503 (prev 710, -29.2%)");
     expect(markdown).toContain("Demand signals: 36 (prev 1, 3500%)");
+    expect(markdown).toContain("## Demand rows");
     expect(markdown).toContain(
       "- /offline-fallback  11 hits  content-gap  last 2026-12-13  GSC 120 impressions / 3 clicks",
     );
+    expect(markdown).toContain("## Crawlers");
     expect(markdown).toContain("- GPTBot  120 hits  probe  verified");
     expect(markdown).toContain("- ClaudeBot  3 violations");
-    expect(err).toEqual([]);
+    // --verbose 同时保留端点诊断（stderr），但绝不打印 key。
+    expect(err.join("")).toContain("endpoint: https://visdenda.com");
+    expect(err.join("")).not.toContain(API_KEY);
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(
@@ -199,6 +234,108 @@ describe("agent-watch report", () => {
       method: "GET",
       headers: { Authorization: `Bearer ${API_KEY}`, Accept: "application/json" },
     });
+  });
+
+  it("leads with the next actions and hides the per-row tables by default", async () => {
+    const data = { ...fixture(), ...aiAccessFixture() };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    const markdown = out.join("");
+    expect(markdown).toContain("## Next actions");
+    expect(markdown).toContain(
+      "- Fix /checkout — 12 requests failed with a server error (GPTBot, ClaudeBot, PerplexityBot)",
+    );
+    expect(markdown).not.toContain("OAI-SearchBot");
+    expect(markdown).toContain("- Unblock /pricing — 1 request was blocked (GPTBot)");
+    expect(markdown).toContain("- Create or redirect /docs/missing — 1 request hit a 404");
+    // 顺序即 severity，不在客户端重排。
+    const fix = markdown.indexOf("Fix /checkout");
+    const unblock = markdown.indexOf("Unblock /pricing");
+    const create = markdown.indexOf("Create or redirect /docs/missing");
+    expect(fix).toBeGreaterThan(-1);
+    expect(unblock).toBeGreaterThan(fix);
+    expect(create).toBeGreaterThan(unblock);
+    // 结论行之后才是计数，Crawlers 一行来自 summary。
+    expect(markdown.indexOf("## Next actions")).toBeLessThan(
+      markdown.indexOf("Answer requests: 503"),
+    );
+    expect(markdown).toContain("Answer requests: 503 (prev 710, -29.2%)");
+    expect(markdown).toContain("Demand signals: 36 (prev 1, 3500%)");
+    expect(markdown).toContain("Crawlers: 120 requests");
+    // 明细表是 --verbose 的事。
+    expect(markdown).not.toContain("## Demand rows");
+    expect(markdown).not.toContain("## Top paths");
+    expect(markdown).not.toContain("## Crawlers");
+  });
+
+  it("renders improve_answerability with the sampling denominator", async () => {
+    const data = {
+      ...fixture(),
+      summary: { hits: 9, unserved: 2, unservedPct: 0.22 },
+      nextActions: [
+        {
+          kind: "improve_answerability",
+          path: "/guides/start",
+          hits: 9,
+          agents: ["GPTBot"],
+          lastSeen: "2026-12-13",
+          samples: 4,
+        },
+      ],
+    };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    expect(out.join("")).toContain(
+      "- Improve /guides/start — fetched 9 times, never cited in 4 sampled answers (GPTBot)",
+    );
+  });
+
+  it("says no action is needed when the summary has an empty action list", async () => {
+    const data = {
+      ...fixture(),
+      summary: { hits: 0, unserved: 0, unservedPct: null },
+      nextActions: [],
+    };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    expect(out.join("")).toContain("No action needed in this window.");
+    expect(out.join("")).toContain("Crawlers: 0 requests");
+  });
+
+  it("does not turn a missing status source into a clean zero", async () => {
+    const base = fixture();
+    const data = {
+      ...base,
+      crawlers: { ...base.crawlers, na: true, reason: "no-probe", agents: [] },
+      demand: { ...base.demand, na: true, reason: "no-probe", total: 0, rows: [] },
+      summary: { hits: 0, unserved: null, unservedPct: null },
+      nextActions: [],
+    };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    const markdown = out.join("");
+    expect(markdown).toContain("No next action from the data available.");
+    expect(markdown).toContain("Crawlers: na (no-probe)");
+    expect(markdown).not.toContain("No action needed in this window.");
+    expect(markdown).not.toContain("Crawlers: 0 requests");
+  });
+
+  it("keeps reporting against a backend without summary and nextActions", async () => {
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope()) });
+
+    expect(await runReport(reportOptions(), io)).toBe(0);
+
+    expect(out.join("")).toContain("Next actions unavailable (older backend).");
+    expect(out.join("")).toContain("Answer requests: 503 (prev 710, -29.2%)");
+    expect(out.join("")).not.toContain("Crawlers:");
   });
 
   it("falls back to env credentials and strips endpoint trailing slashes", async () => {
@@ -245,6 +382,8 @@ describe("agent-watch report", () => {
     const payload = JSON.parse(out.join(""));
     expect(Object.keys(payload)).toEqual([
       "range",
+      "summary",
+      "nextActions",
       "answer",
       "demand",
       "crawlers",
@@ -253,6 +392,9 @@ describe("agent-watch report", () => {
       "referrals",
     ]);
     expect(payload.range).toEqual({ days: 28, from: "2026-11-17", to: "2026-12-14" });
+    // 旧后端没有附加块：JSON 仍是稳定形状（null / []），不报错。
+    expect(payload.summary).toBeNull();
+    expect(payload.nextActions).toEqual([]);
     expect(payload.answer).toEqual({
       total: 503,
       prevTotal: 710,
@@ -288,6 +430,37 @@ describe("agent-watch report", () => {
     expect(payload.citations).toBeNull();
     // 没带 --with-referrals：不把 referrals 混进默认输出。
     expect(payload.referrals).toBeNull();
+  });
+
+  it("adds summary and nextActions to the JSON document", async () => {
+    const data = { ...fixture(), ...aiAccessFixture() };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions({ json: true }), io)).toBe(0);
+
+    const payload = JSON.parse(out.join(""));
+    expect(payload.summary).toEqual({ hits: 120, unserved: 36, unservedPct: 0.3 });
+    expect(payload.nextActions).toEqual(aiAccessFixture().nextActions);
+    // additive：原有键仍在。
+    expect(payload.answer.total).toBe(503);
+    expect(payload.crawlers.agents).toEqual([
+      { token: "GPTBot", hits: 120, originVerdict: "verified" },
+    ]);
+  });
+
+  it("fails soft on an invalid summary or nextActions shape", async () => {
+    const data = {
+      ...fixture(),
+      summary: { hits: "many" },
+      nextActions: [{ kind: "delete_everything", path: "/", hits: 1, agents: [] }],
+    };
+    const { io, out } = ioWith({ fetch: fakeFetch([], 200, envelope(data)) });
+
+    expect(await runReport(reportOptions({ json: true }), io)).toBe(0);
+
+    const payload = JSON.parse(out.join(""));
+    expect(payload.summary).toBeNull();
+    expect(payload.nextActions).toEqual([]);
   });
 
   it("prints the referral split only when --with-referrals is set", async () => {

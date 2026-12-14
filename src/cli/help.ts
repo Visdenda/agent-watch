@@ -29,7 +29,8 @@ Options:
   -h, --help     Show help (works at any depth)
   -v, --version  Print the version
       --json     Machine-readable output
-      --verbose  Print detection evidence, the resolved endpoint/host, or raw mock payloads to stderr
+      --verbose  Print detection evidence, the resolved endpoint/host, per-row report tables
+                 or raw mock payloads to stderr
 
 Read access:
   report and explain read your account data, so they need a read API key
@@ -213,8 +214,12 @@ Docs: ${DOCS_URL}#probe-cli-mock
 const REPORT_HELP = `agent-watch report [options]
 
 Summarize what AI crawlers hit on one site over the last 7, 28 or 30 days, using
-your account's read API. Requires a read API key and a site id: the site token
-used by init/check/mock is write-only and cannot read reports.
+your account's read API. The Markdown report leads with up to three next actions
+(fix a crawler error, unblock a crawler, create or redirect a 404 page,
+improve answerability) and a compact summary; the per-row demand, top-path and
+crawler tables are only printed with --verbose. Requires a read API key and a
+site id: the site token used by init/check/mock is write-only and cannot read
+reports.
 
 Options:
       --api-key <key>     Read API key (default: VISDENDA_API_KEY)
@@ -223,8 +228,9 @@ Options:
       --endpoint <url>    Collector origin (default: VISDENDA_ENDPOINT or https://visdenda.com)
       --with-citations    Also fetch GEO citations for the same window (fail-soft; needs GEO read scope)
       --with-referrals    Print AI referrals: referrer-observed vs claimed via utm_source
-      --json              Print one JSON document
-      --verbose           Print the resolved endpoint and site to stderr (never the key)
+      --json              Print one JSON document (includes summary and nextActions)
+      --verbose           Print the resolved endpoint and site to stderr, and include the per-row tables
+                          (never the key)
 
 Exit codes:
   0  report printed

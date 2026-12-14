@@ -41,6 +41,33 @@ type RobotsViolation = {
   violations: number;
 };
 
+const NEXT_ACTION_KINDS = [
+  "fix_crawler_error",
+  "unblock_crawler",
+  "create_or_redirect_page",
+  "improve_answerability",
+] as const;
+
+type NextActionKind = (typeof NEXT_ACTION_KINDS)[number];
+
+/** `nextActions[]` 的窄类型：结论行只需要动作、路径、命中与证据。 */
+type NextAction = {
+  kind: NextActionKind;
+  path: string;
+  hits: number;
+  agents: string[];
+  lastSeen: string | null;
+  /** 仅 improve_answerability：同窗采样答案数（分母）；其余为 null。 */
+  samples: number | null;
+};
+
+/** 首屏一句话结论；`unserved`/`unservedPct` 为 null 表示窗口内没有状态来源。 */
+type AiAccessSummary = {
+  hits: number;
+  unserved: number | null;
+  unservedPct: number | null;
+};
+
 /** `SiteTrafficAgentsView` 中本命令实际读取的字段（窄类型，不是完整契约）。 */
 type TrafficData = {
   range: { days: number; from: string; to: string };
@@ -69,6 +96,10 @@ type TrafficData = {
   };
   /** traffic 响应里的 referrals 块；旧后端没有时为 null。 */
   referrals: ReferralsData | null;
+  /** AI access 结论（2026-12-14 起）；旧后端缺失时为 null，报表仍要能出。 */
+  summary: AiAccessSummary | null;
+  /** 至多 3 条下一步；缺失/无效一律为空数组（附加字段不能把命令变成失败）。 */
+  nextActions: NextAction[];
 };
 
 type ReferralHost = { host: string; hits: number };
@@ -286,6 +317,53 @@ const parseReferrals = (value: unknown): ReferralsData | null => {
   };
 };
 
+/**
+ * `summary` / `nextActions` 是 traffic 响应新增的顶层结论块。旧后端没有这两个字段，
+ * 形状不符也只降级为 null / []：附加字段的缺席不能把已经拿到的报表判失败。
+ */
+const parseSummary = (value: unknown): AiAccessSummary | null => {
+  if (!isRecord(value)) return null;
+  if (!isFiniteNumber(value.hits) || value.hits < 0) return null;
+  // 三个字段都必须显式存在：缺键是旧/坏形状，不当成「0 个未服务」。
+  if (!isNullableNumber(value.unserved)) return null;
+  if (!isNullableNumber(value.unservedPct)) return null;
+  if (value.unservedPct !== null && (value.unservedPct < 0 || value.unservedPct > 1)) return null;
+  return {
+    hits: value.hits,
+    unserved: value.unserved,
+    unservedPct: value.unservedPct,
+  };
+};
+
+const isNextActionKind = (value: unknown): value is NextActionKind =>
+  typeof value === "string" && (NEXT_ACTION_KINDS as readonly string[]).includes(value);
+
+const parseNextAction = (value: unknown): NextAction | null => {
+  if (!isRecord(value)) return null;
+  if (!isNextActionKind(value.kind)) return null;
+  if (typeof value.path !== "string" || value.path === "") return null;
+  if (!isFiniteNumber(value.hits) || value.hits < 0) return null;
+  const agents = parseArray(value.agents, (item) => (typeof item === "string" ? item : null));
+  if (agents === null) return null;
+  if (!isNullableString(value.lastSeen)) return null;
+  if (!isNullableNumber(value.samples)) return null;
+  return {
+    kind: value.kind,
+    path: value.path,
+    hits: value.hits,
+    agents,
+    lastSeen: value.lastSeen,
+    samples: value.samples,
+  };
+};
+
+/** 单个动作坏掉就整块降级：半份结论比没有结论更容易误导。服务端上限是 3。 */
+const parseNextActions = (value: unknown): NextAction[] => {
+  if (!Array.isArray(value)) return [];
+  const actions = parseArray(value, parseNextAction);
+  return actions === null ? [] : actions.slice(0, 3);
+};
+
 /** 信封无效（非 JSON、code 不是 OK、缺 data 或数据形状不对）一律返回 null → 退出 1。 */
 const parseEnvelope = (text: string): TrafficData | null => {
   let payload: unknown;
@@ -300,7 +378,15 @@ const parseEnvelope = (text: string): TrafficData | null => {
   const demand = parseDemand(payload.data.demand);
   const crawlers = parseCrawlers(payload.data.crawlers);
   if (range === null || answer === null || demand === null || crawlers === null) return null;
-  return { range, answer, demand, crawlers, referrals: parseReferrals(payload.data.referrals) };
+  return {
+    range,
+    answer,
+    demand,
+    crawlers,
+    referrals: parseReferrals(payload.data.referrals),
+    summary: parseSummary(payload.data.summary),
+    nextActions: parseNextActions(payload.data.nextActions),
+  };
 };
 
 const parseCitedPage = (value: unknown): CitedPage | null => {
@@ -531,6 +617,34 @@ const fetchCitations = async (
 
 const percentText = (value: number | null): string => (value === null ? "n/a" : `${value}%`);
 
+const countText = (count: number, singular: string): string =>
+  `${count} ${count === 1 ? singular : `${singular}s`}`;
+
+/**
+ * 一条可执行结论：动词 + 路径 + 证据。agents 是佐证而不是主语，最多列 3 个；
+ * 顺序完全沿用后端 severity 顺序（这里不再排序）。
+ */
+const nextActionLine = (action: NextAction): string => {
+  let text: string;
+  if (action.kind === "fix_crawler_error") {
+    text = `Fix ${action.path} — ${countText(action.hits, "request")} failed with a server error`;
+  } else if (action.kind === "unblock_crawler") {
+    text = `Unblock ${action.path} — ${countText(action.hits, "request")} ${
+      action.hits === 1 ? "was" : "were"
+    } blocked`;
+  } else if (action.kind === "create_or_redirect_page") {
+    text = `Create or redirect ${action.path} — ${countText(action.hits, "request")} hit a 404`;
+  } else {
+    const evidence =
+      action.samples === null
+        ? "never cited in sampled answers"
+        : `never cited in ${countText(action.samples, "sampled answer")}`;
+    text = `Improve ${action.path} — fetched ${countText(action.hits, "time")}, ${evidence}`;
+  }
+  if (action.agents.length > 0) text += ` (${action.agents.slice(0, 3).join(", ")})`;
+  return `- ${text}`;
+};
+
 const metricsLine = (label: string, block: TrafficData["answer"]): string => {
   if (block.na) return `${label}: na (${block.reason ?? "no data"})`;
   return `${label}: ${block.total} (prev ${block.prevTotal}, ${percentText(block.deltaPct)})`;
@@ -622,11 +736,17 @@ const pathRows = (data: TrafficData, citations: CitationsOutput | null): PathRow
   return rows.slice(0, 10);
 };
 
-const citationSummaryLine = (citations: CitationsOutput, rows: PathRow[]): string => {
+const citationSummaryLine = (
+  citations: CitationsOutput,
+  rows: PathRow[],
+  showTable: boolean,
+): string => {
   if (citations.note !== null) return citations.note;
   const shown = rows.filter((row) => row.citations > 0).length;
+  // 默认不打印 Top paths 表，就不能说「N shown」——数字必须对应确实打印出来的行。
+  const shownText = showTable ? ` (${shown} shown)` : "";
   const noSampling = citations.answers === 0 ? " no sampling." : "";
-  return `GEO citations: ${citations.pageCount} pages cited in the window (${shown} shown).${noSampling}`;
+  return `GEO citations: ${citations.pageCount} pages cited in the window${shownText}.${noSampling}`;
 };
 
 /** 稳定 JSON：fail-soft 时保留 note，调用方仍拿到 traffic 的完整块。 */
@@ -645,43 +765,70 @@ const markdownReport = (
   data: TrafficData,
   citations: CitationsOutput | null,
   referrals: ReferralsData | null | undefined,
+  verbose: boolean,
 ): string => {
   const lines: string[] = [
     `# AI traffic — ${site} (${data.range.days}d, ${data.range.from}..${data.range.to})`,
     "",
+    "## Next actions",
+  ];
+
+  const actions = data.nextActions.slice(0, 3);
+  if (actions.length > 0) {
+    for (const action of actions) lines.push(nextActionLine(action));
+  } else if (data.summary === null) {
+    lines.push("Next actions unavailable (older backend).");
+  } else if (data.summary.unserved === null) {
+    // 没有状态来源时「没有动作」不能读成「一切正常」：两种空结论必须分开说。
+    lines.push("No next action from the data available.");
+  } else {
+    lines.push("No action needed in this window.");
+  }
+
+  lines.push(
+    "",
     metricsLine("Answer requests", data.answer),
     metricsLine("Demand signals", data.demand),
-  ];
+  );
+  // 探针缺席时不能拿 summary.hits=0 冒充「0 次请求」；na 是一句结论，不是数字。
+  if (!data.crawlers.na && data.summary !== null) {
+    lines.push(`Crawlers: ${countText(data.summary.hits, "request")}`);
+  } else if (!verbose && data.crawlers.na) {
+    lines.push(`Crawlers: na (${data.crawlers.reason ?? "no data"})`);
+  }
 
   const index = citationIndex(citations);
   const rows = citations === null ? [] : pathRows(data, citations);
-  if (citations !== null) lines.push(citationSummaryLine(citations, rows));
+  if (citations !== null) lines.push(citationSummaryLine(citations, rows, verbose));
 
-  const demandRows = topByHits(data.demand.rows, 10);
-  if (demandRows.length > 0) {
-    lines.push("", "## Demand rows");
-    for (const row of demandRows) {
-      const cited =
-        citations === null ? undefined : index.get(normalizePathname(row.path) ?? "")?.citations;
-      lines.push(demandRowLine(row, cited));
+  // 逐行明细是证据，不是结论：默认收在 --verbose 之后，结论行已经给出动作与计数。
+  if (verbose) {
+    const demandRows = topByHits(data.demand.rows, 10);
+    if (demandRows.length > 0) {
+      lines.push("", "## Demand rows");
+      for (const row of demandRows) {
+        const cited =
+          citations === null ? undefined : index.get(normalizePathname(row.path) ?? "")?.citations;
+        lines.push(demandRowLine(row, cited));
+      }
     }
-  }
 
-  if (rows.length > 0) {
-    lines.push("", "## Top paths", "", "| Path | Hits | Citations |", "| --- | ---: | ---: |");
-    for (const row of rows) {
-      lines.push(
-        `| ${row.path} | ${row.hits === null ? "—" : row.hits} | ${citationCell(row.citations)} |`,
-      );
+    if (rows.length > 0) {
+      lines.push("", "## Top paths", "", "| Path | Hits | Citations |", "| --- | ---: | ---: |");
+      for (const row of rows) {
+        lines.push(
+          `| ${row.path} | ${row.hits === null ? "—" : row.hits} | ${citationCell(row.citations)} |`,
+        );
+      }
     }
-  }
 
-  const crawlerAgents = topByHits(data.crawlers.agents, 10);
-  if (crawlerAgents.length > 0) {
-    lines.push("", "## Crawlers");
-    for (const agent of crawlerAgents) lines.push(crawlerAgentLine(agent, data.crawlers.source));
-  } else if (data.crawlers.na) {
-    lines.push("", `Crawlers: na (${data.crawlers.reason ?? "no data"})`);
+    const crawlerAgents = topByHits(data.crawlers.agents, 10);
+    if (crawlerAgents.length > 0) {
+      lines.push("", "## Crawlers");
+      for (const agent of crawlerAgents) lines.push(crawlerAgentLine(agent, data.crawlers.source));
+    } else if (data.crawlers.na) {
+      lines.push("", `Crawlers: na (${data.crawlers.reason ?? "no data"})`);
+    }
   }
 
   if (referrals !== undefined) {
@@ -711,8 +858,9 @@ const markdownReport = (
     }
   }
 
+  // robots 违规是逐 agent 的证据，不是下一步动作：与其余明细一起收进 --verbose。
   const violations = data.demand.robotsViolations;
-  if (violations !== null && violations.length > 0) {
+  if (verbose && violations !== null && violations.length > 0) {
     lines.push("", "## Robots violations");
     for (const violation of violations) {
       lines.push(`- ${violation.agent}  ${violation.violations} violations`);
@@ -745,6 +893,9 @@ const reportJson = (
 ): string =>
   JSON.stringify({
     range: { days: data.range.days, from: data.range.from, to: data.range.to },
+    // 结论块紧跟 range：机器面与面板同序，原始块仍在下方当证据。
+    summary: data.summary,
+    nextActions: data.nextActions,
     answer: {
       total: data.answer.total,
       prevTotal: data.answer.prevTotal,
@@ -852,7 +1003,7 @@ export const runReport = async (options: ReportOptions, io: CliIO): Promise<numb
   io.stdout(
     options.json
       ? `${reportJson(outcome.data, citations, referrals)}\n`
-      : markdownReport(credentials.site, outcome.data, citations, referrals),
+      : markdownReport(credentials.site, outcome.data, citations, referrals, options.verbose),
   );
   return 0;
 };
