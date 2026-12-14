@@ -1,0 +1,16 @@
+{
+  "name": "agent-watch-self-hosted-collector",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reference self-hosted collector for @visdenda/agent-watch probes.",
+  "type": "module",
+  "scripts": {
+    "start": "node collector.mjs"
+  },
+  "dependencies": {
+    "@visdenda/ai-crawler-directory": "^0.4.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

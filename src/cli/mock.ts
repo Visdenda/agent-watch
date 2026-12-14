@@ -253,7 +253,65 @@ export const startMockServer = async (options: MockServerOptions): Promise<MockS
   };
 };
 
-const describeEvent = (event: MockEvent): string => {
+/**
+ * `--explain` 的目录包是可选的：缺包时 CLI 仍要能跑，只退回原始 UA。
+ * 展示只取 agent + category，目录里的其余字段不进输出。
+ */
+export type CrawlerMatch = { agent: string; category: string };
+
+type CrawlerDecoder = (userAgent: string) => CrawlerMatch | null;
+
+/** 变量说明符：esbuild 无法静态解析，包留给运行期 import（不随 CLI 打包）。 */
+const CRAWLER_DIRECTORY_MODULE = "@visdenda/ai-crawler-directory";
+
+const runtimeImport = (specifier: string): Promise<unknown> => import(specifier);
+
+const asCrawlerMatch = (value: unknown): CrawlerMatch | null =>
+  isRecord(value) && typeof value.agent === "string" && typeof value.category === "string"
+    ? { agent: value.agent, category: value.category }
+    : null;
+
+/**
+ * 加载目录包的 `matchCrawlerEntry`；缺包、导出形状不对或 matcher 抛错都退化为 null。
+ * `importer` 只给单测注入，生产路径固定用运行期 import 包名。
+ */
+export const loadCrawlerDecoder = async (
+  importer: (specifier: string) => Promise<unknown> = runtimeImport,
+): Promise<CrawlerDecoder | null> => {
+  try {
+    const mod = await importer(CRAWLER_DIRECTORY_MODULE);
+    const matcher = isRecord(mod) ? mod.matchCrawlerEntry : undefined;
+    if (typeof matcher !== "function") return null;
+    const match = matcher as (userAgent: string) => unknown;
+    return (userAgent) => {
+      try {
+        return asCrawlerMatch(match(userAgent));
+      } catch {
+        return null;
+      }
+    };
+  } catch {
+    return null;
+  }
+};
+
+/** 解码一条 UA；decoder 不存在或匹配失败都返回 null（调用方回退原始 UA）。 */
+export const decodeUa = (
+  decoder: CrawlerDecoder | null,
+  userAgent: string,
+): CrawlerMatch | null => {
+  if (decoder === null) return null;
+  try {
+    return decoder(userAgent);
+  } catch {
+    return null;
+  }
+};
+
+const CRAWLER_DECODER_HINT =
+  "Install @visdenda/ai-crawler-directory to decode crawler names; printing raw UA.";
+
+const describeEvent = (event: MockEvent, match: CrawlerMatch | null): string => {
   const ua = typeof event.payload.ua === "string" ? event.payload.ua : "unknown UA";
   const path = typeof event.payload.path === "string" ? event.payload.path : "/";
   const status = typeof event.payload.status === "number" ? `  ${event.payload.status}` : "";
@@ -261,6 +319,7 @@ const describeEvent = (event: MockEvent): string => {
     event.payload.neg === "html" || event.payload.neg === "markdown"
       ? `  neg=${event.payload.neg}`
       : "";
+  if (match !== null) return `${match.agent} (${match.category})  ${path}${status}${neg}`;
   return `${path}${status}${neg}  ${ua}`;
 };
 
@@ -302,11 +361,19 @@ export const runMock = async (options: MockOptions, io: CliIO): Promise<number> 
     );
   }
 
+  const decoder = options.explain ? await loadCrawlerDecoder() : null;
+  if (options.explain && decoder === null) {
+    // 只提示一次：缺包是可选项缺失，不是每次事件都值得刷屏。
+    io.stderr(`${CRAWLER_DECODER_HINT}\n`);
+  }
+
   const server = await startMockServer({
     host: options.host,
     port: options.port,
     token: options.token,
     onEvent: (event) => {
+      const ua = typeof event.payload.ua === "string" ? event.payload.ua : "";
+      const match = decodeUa(decoder, ua);
       if (options.verbose) {
         // stderr keeps stdout parseable; the site token is redacted like JSON mode.
         io.stderr(
@@ -316,11 +383,18 @@ export const runMock = async (options: MockOptions, io: CliIO): Promise<number> 
       if (options.quiet) return;
       if (options.json) {
         // 事件种类放 kind：外层 type 已用于行类型（listening/event/check）。
+        // agent/category 只在解出时出现；payload 仍是收到的原样（过滤 site）。
         io.stdout(
-          `${JSON.stringify({ type: "event", kind: event.type, payload: redactSite(event.payload), receivedAt: event.receivedAt })}\n`,
+          `${JSON.stringify({
+            type: "event",
+            kind: event.type,
+            ...(match === null ? {} : { agent: match.agent, category: match.category }),
+            payload: redactSite(event.payload),
+            receivedAt: event.receivedAt,
+          })}\n`,
         );
       } else {
-        io.stdout(`${event.type}  ${describeEvent(event)}\n`);
+        io.stdout(`${event.type}  ${describeEvent(event, match)}\n`);
       }
     },
     // check 不是「报告」：--quiet 不静默它，JSON 消费者也需要这一行。

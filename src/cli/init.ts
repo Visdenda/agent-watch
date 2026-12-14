@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 
+import { doctorHuman, runDoctorChecks } from "./doctor";
 import type {
   CliIO,
   FrameworkId,
@@ -391,6 +392,47 @@ const replaceMarkerBlock = (existing: string, block: string): string | null => {
 };
 
 /**
+ * 在片段的第一个 `token` 属性后插入 endpoint 配置。
+ * 生成片段都是 `token: <单行表达式>,` 或 `{ token }` 简写，插完仍是合法对象字面量；
+ * URL 用 JSON.stringify 转义，引号/反斜杠不会破坏语法。没有 token 的片段原样返回。
+ */
+const withEndpoint = (content: string, endpoint: string): string => {
+  const json = JSON.stringify(endpoint);
+  const propertyAt = /(\btoken:\s*[^,\r\n}]+?)(,|\s*\})/;
+  const match = propertyAt.exec(content);
+  if (match === null) {
+    const shorthand = /\{\s*token\s*\}/;
+    return shorthand.test(content)
+      ? content.replace(shorthand, `{ token, endpoint: ${json} }`)
+      : content;
+  }
+
+  const [, value = "", terminator = ""] = match;
+  if (terminator !== ",") {
+    // 单行对象字面量（Hono / 手动接线）：`{ token: "x" }` → `{ token: "x", endpoint: "..." }`
+    const inline = `${value}, endpoint: ${json}${terminator}`;
+    return `${content.slice(0, match.index)}${inline}${content.slice(match.index + match[0].length)}`;
+  }
+
+  // 行内对象（如 Workers 的 wrapFetch 配置）保持单行；多行配置沿用 token 行的缩进。
+  const lineStart = content.lastIndexOf("\n", match.index) + 1;
+  const linePrefix = content.slice(lineStart, match.index);
+  const inserted = /^[ \t]*$/.test(linePrefix)
+    ? `${value},\n${linePrefix}endpoint: ${json},`
+    : `${value}, endpoint: ${json},`;
+  return `${content.slice(0, match.index)}${inserted}${content.slice(match.index + match[0].length)}`;
+};
+
+/** 告警里只展示 origin：--endpoint 允许带路径，但探针按原样拼接 /v1/probe*。 */
+const endpointOrigin = (endpoint: string): string => {
+  try {
+    return new URL(endpoint).origin;
+  } catch {
+    return endpoint;
+  }
+};
+
+/**
  * 只规划、不写盘。已有文件没有标记时绝不覆盖（除非 --force），
  * 标记块内容完全一致时返回 unchanged，保证重复执行不追加第二份代码。
  */
@@ -668,7 +710,11 @@ const planFiles = async (
   root: string,
   force: boolean,
   dependencies: Map<string, string>,
+  endpoint: string | undefined,
 ): Promise<InitFilePlan[]> => {
+  const prepare = (snippet: string): string =>
+    endpoint === undefined ? snippet : withEndpoint(snippet, endpoint);
+
   switch (framework) {
     case "next": {
       const major = majorOf(version);
@@ -677,7 +723,7 @@ const planFiles = async (
         await planGeneratedFile(
           root,
           useProxy ? "proxy.ts" : "middleware.ts",
-          nextSnippet(useProxy ? "proxy" : "middleware"),
+          prepare(nextSnippet(useProxy ? "proxy" : "middleware")),
           force,
         ),
       ];
@@ -687,24 +733,31 @@ const planFiles = async (
         await planGeneratedFile(
           root,
           "src/middleware.ts",
-          astroSnippet(dependencies.has("@astrojs/cloudflare")),
+          prepare(astroSnippet(dependencies.has("@astrojs/cloudflare"))),
           force,
         ),
       ];
     case "sveltekit":
-      return [await planGeneratedFile(root, "src/hooks.server.ts", SVELTEKIT_SNIPPET, force)];
+      return [
+        await planGeneratedFile(root, "src/hooks.server.ts", prepare(SVELTEKIT_SNIPPET), force),
+      ];
     case "nuxt":
       return [
-        await planGeneratedFile(root, "server/middleware/agent-watch.ts", NUXT_SNIPPET, force),
+        await planGeneratedFile(
+          root,
+          "server/middleware/agent-watch.ts",
+          prepare(NUXT_SNIPPET),
+          force,
+        ),
       ];
     case "hono":
-      return [await planGeneratedFile(root, "src/agent-watch.ts", HONO_SNIPPET, force)];
+      return [await planGeneratedFile(root, "src/agent-watch.ts", prepare(HONO_SNIPPET), force)];
     case "express":
-      return [await planGeneratedFile(root, "src/agent-watch.ts", EXPRESS_SNIPPET, force)];
+      return [await planGeneratedFile(root, "src/agent-watch.ts", prepare(EXPRESS_SNIPPET), force)];
     case "koa":
-      return [await planGeneratedFile(root, "src/agent-watch.ts", KOA_SNIPPET, force)];
+      return [await planGeneratedFile(root, "src/agent-watch.ts", prepare(KOA_SNIPPET), force)];
     case "fastify":
-      return [await planGeneratedFile(root, "src/agent-watch.ts", FASTIFY_SNIPPET, force)];
+      return [await planGeneratedFile(root, "src/agent-watch.ts", prepare(FASTIFY_SNIPPET), force)];
     default:
       return [];
   }
@@ -724,9 +777,18 @@ export const buildInitPlan = async (
 
   const framework = options.framework ?? detection.framework;
   const version = framework === detection.framework ? detection.version : null;
+  const rawEndpoint = options.endpoint?.trim() ?? "";
+  const endpoint = rawEndpoint.length > 0 ? rawEndpoint : undefined;
   const { pkg } = await readPackageJsonAt(detection.root);
   const dependencies = dependenciesOf(pkg);
-  const files = await planFiles(framework, version, detection.root, options.force, dependencies);
+  const files = await planFiles(
+    framework,
+    version,
+    detection.root,
+    options.force,
+    dependencies,
+    endpoint,
+  );
   const installed = dependencies.has(PACKAGE_NAME);
   const entry = detection.workerEntry ?? null;
 
@@ -743,7 +805,9 @@ export const buildInitPlan = async (
   }
 
   const wiring = wiringStep(framework, entry);
-  if (wiring !== null) steps.push(wiring);
+  if (wiring !== null) {
+    steps.push(endpoint === undefined ? wiring : withEndpoint(wiring, endpoint));
+  }
 
   steps.push(`Run npx ${PACKAGE_NAME} check after deploy.`);
   steps.push(`Run npx ${PACKAGE_NAME} mock for local verification.`);
@@ -778,6 +842,11 @@ export const buildInitPlan = async (
         `${entry.path} already imports ${PACKAGE_NAME}; keep the existing wrap and do not add a second one.`,
       );
     }
+  }
+  if (endpoint !== undefined) {
+    warnings.push(
+      `Reports go to ${endpointOrigin(endpoint)}; make sure it implements POST /v1/probe, /v1/probe/batch and /v1/probe/check.`,
+    );
   }
   for (const file of files) {
     if (file.action === "manual") {
@@ -910,6 +979,22 @@ const writeResults = (plan: InitPlan): string[] => {
   return lines;
 };
 
+/**
+ * `init --verify` 的收尾：写完后跑 doctor 的静态/check 路径（没有 URL，不做 delivery）。
+ * token 只从 VISDENDA_TOKEN 读；init 不接受 --token，避免把令牌写进命令历史。
+ */
+const verifyAfterWrite = (options: InitOptions, io: CliIO) =>
+  runDoctorChecks(
+    {
+      cwd: options.cwd,
+      endpoint: options.endpoint,
+      verify: false,
+      json: options.json,
+      verbose: options.verbose,
+    },
+    io,
+  );
+
 export const runInit = async (options: InitOptions, io: CliIO): Promise<number> => {
   const root = resolve(io.cwd, options.cwd);
   const detection = await detectProject(root);
@@ -928,6 +1013,7 @@ export const runInit = async (options: InitOptions, io: CliIO): Promise<number> 
     } else {
       io.stdout(renderHuman(plan));
       io.stdout("Dry run: no files written.\n");
+      if (options.verify) io.stdout("Verification runs only after writing; dry run skipped it.\n");
     }
     return 0;
   }
@@ -935,17 +1021,21 @@ export const runInit = async (options: InitOptions, io: CliIO): Promise<number> 
   if (options.json) {
     // --json 是非交互格式：不弹确认（提示会污染 stdout 的单文档契约）。
     // 没有 --yes 时先输出计划，再在 stderr 说明如何继续。
-    const document = `${JSON.stringify(planAsJson(plan), null, 2)}\n`;
     if (writes.length > 0 && !options.yes) {
-      io.stdout(document);
+      io.stdout(`${JSON.stringify(planAsJson(plan), null, 2)}\n`);
       io.stderr(
         "Refusing to write in JSON mode without --yes. Re-run with --yes, or use --dry-run to inspect only.\n",
       );
       return 2;
     }
     await applyFiles(plan);
-    io.stdout(document);
-    return 0;
+    const verification = options.verify === true ? await verifyAfterWrite(options, io) : null;
+    const payload =
+      verification === null
+        ? planAsJson(plan)
+        : { ...planAsJson(plan), verification: verification.checks };
+    io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
+    return verification?.exitCode ?? 0;
   }
 
   io.stdout(renderHuman(plan));
@@ -965,5 +1055,13 @@ export const runInit = async (options: InitOptions, io: CliIO): Promise<number> 
   await applyFiles(plan);
   const results = writeResults(plan);
   if (results.length > 0) io.stdout(`\n${results.join("\n")}\n`);
+
+  if (options.verify === true) {
+    io.stdout("\nVerification:\n");
+    const verification = await verifyAfterWrite(options, io);
+    io.stdout(doctorHuman(verification));
+    return verification.exitCode;
+  }
+
   return 0;
 };

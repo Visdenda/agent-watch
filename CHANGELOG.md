@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.9.0 — 2026-12-14
+
+### Added
+
+- **`doctor` and `ci`.** `doctor` checks the project wiring, the site token, the collector and
+  `POST /v1/probe/check`, with exit codes `0/1/2/3`. `doctor --verify --url <page>` sends one GET
+  with `--ua` (default `GPTBot/1.1`), then polls the collector's `GET /api/events` for the event.
+  `ci` is the non-interactive form: `--url`, `--token` and `--endpoint` are required. Hosted
+  collectors have no read-back, so delivery verification needs a self-hosted collector.
+- **`init --verify`.** After writing the wiring, `init` runs the same static/check path as
+  `doctor` (no delivery probe). The JSON plan gains a `verification` field.
+- **`report --with-citations` / `explain --with-citations`.** Join the same-window GEO citation
+  ledger by normalized pathname: a `Citations` column on top paths, `cited N` on demand rows, and
+  an explain verdict (cited / outside the top cited pages / no sampling). The GEO read is
+  fail-soft; JSON gains `citations` (null when the flag is absent).
+- **`report --with-referrals`.** Print the same-window AI referral block: `referrer`-observed
+  clicks as the headline, UTM-only clicks as **claimed** (self-declared, not verified), and
+  pre-provenance rows separately. No extra request; JSON gains `referrals` (null when the flag is
+  absent).
+- **Probe `method`.** The payload accepts an optional uppercase HTTP method (GET, HEAD, POST, PUT,
+  PATCH, DELETE, OPTIONS). Adapters that see the request report it. It is an add-only optional
+  field, not a protocol bump; protocol 3 remains undefined. The hosted read model stores it and
+  exposes a `headHits` subset per agent, so HEAD traffic is visible without changing total hits.
+
+### Changed
+
+- The tarball hard cap moves from 72 KB to 76 KB to cover `doctor`/`ci` and the citation join; the
+  publish gate still fails on runaway growth.
+
+### Docs
+
+- README covers `doctor`/`ci`, `init --verify`, `report --with-citations`, the optional `method`
+  field, and the self-hosted `GET /api/events` read-back.
+- `PROTOCOL.md` lists `method` in the payload v2 table and keeps the add-only rule.
+
+## 0.8.0 — 2026-12-14
+
+### Added
+
+- **Self-hosted collectors end to end.** `init --endpoint <url>` writes a custom collector origin
+  into the generated wiring instead of the hosted default, and `check --endpoint <url>` (or
+  `VISDENDA_ENDPOINT`) verifies a token against that collector. The probe already accepted
+  `endpoint`; the CLI now helps wire and verify it.
+- **Read commands.** `report` summarizes AI crawler traffic for one site over the last 7, 28 or 30
+  days (default 7), Markdown by default and one JSON document with `--json`. `explain <path>`
+  applies the same read to one URL and filters the demand signals to that path. Both need a read
+  API key (`VISDENDA_API_KEY` / `--api-key`, issued as `sk_...`) and a site id (`VISDENDA_SITE` /
+  `--site`); the `vdc_...` site token is write-only and cannot read reports. `explain` exits `0`
+  when the path has no matching demand row: no signal is a valid answer.
+- **`mock --explain`** decodes user-agent names through `@visdenda/ai-crawler-directory` `>= 0.4.0`.
+  The package stays optional, so the core keeps zero runtime dependencies.
+- **`@visdenda/ai-crawler-directory` matchers.** That package now exports `matchCrawlerEntry` /
+  `matchCrawlerToken`, the same longest-match UA lookup `mock --explain` uses.
+- **Reference self-hosted collector** at `examples/agent-watch-self-hosted-collector/`: Node 18+,
+  append-only JSONL, an HTML detail table, `@visdenda/ai-crawler-directory` for agent names, and no
+  IP or reverse-DNS verification.
+
+### Changed
+
+- The tarball hard cap moves from 60 KB to 72 KB to cover the read CLI (`report`/`explain`); the
+  publish gate still fails on runaway growth.
+
+### Docs
+
+- README gains **Self-hosting the collector** (`endpoint` wiring, `init`/`check --endpoint`, the
+  reference collector, the minimal stored fields, and what the hosted collector adds: identity
+  verification, retention/budgets, alerts and cross-source joins) and **Reading the data** (the site
+  token is write-only; `report`/`explain` need a read API key plus a site id; a self-hosted store
+  needs its own read endpoint).
+- **Status and demand signals** are documented: `wrapFetch`, Hono and Node adapters capture the real
+  status; request-only middleware (Next middleware, Nuxt event handler, TanStack Start) cannot, so
+  demand signals need a route-handler wrapper or a later `probe({ status })`.
+- `PROTOCOL.md` adds a non-normative read-model sketch (stored fields plus day/agent/path/status
+  aggregation) and keeps read APIs and MCP out of the wire contract. The compatibility table now
+  reads 0.8.0 as current; the wire format is unchanged.
+- Current-package version references in the link-building docs move to `agent-watch` 0.8.0 and
+  `ai-crawler-directory` 0.4.0; historical ledger rows and changelog entries are untouched.
+
 ## 0.7.1 — 2026-12-08
 
 ### Fixed

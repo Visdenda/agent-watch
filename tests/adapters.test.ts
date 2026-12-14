@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createAgentWatch } from "@visdenda/agent-watch";
 import { contextMiddleware } from "@visdenda/agent-watch/hono";
 import { nodeMiddleware } from "@visdenda/agent-watch/node";
 import { requestMiddleware } from "@visdenda/agent-watch/next";
@@ -147,6 +148,48 @@ describe("agent-watch adapters", () => {
 
     await handler(request());
     expect(bodyOf(calls[0])).toMatchObject({ status: 200 });
+  });
+
+  it("reports the HTTP method from adapters and manual probes", async () => {
+    const calls: Call[] = [];
+    const handler = wrapFetch(
+      { token: "vdc_test", fetch: fakeFetch(calls) },
+      async (_request: Request) => new Response("ok", { status: 200 }),
+    );
+
+    await handler(
+      new Request("https://example.com/pricing", {
+        method: "HEAD",
+        headers: { "user-agent": "GPTBot/1.2" },
+      }),
+    );
+    expect(bodyOf(calls[0])).toMatchObject({ method: "HEAD" });
+
+    const watch = createAgentWatch({ token: "vdc_test", fetch: fakeFetch(calls) });
+    // 大小写不敏感：方法统一成服务端枚举的大写形态。
+    watch.probe({ ua: "GPTBot", method: "head" });
+    expect(bodyOf(calls[1])).toMatchObject({ method: "HEAD" });
+
+    // 非 HTTP 方法与空值不上报（服务端枚举会让整条事件 400）。
+    watch.probe({ ua: "GPTBot", method: "TRACE" });
+    expect(bodyOf(calls[2])).not.toHaveProperty("method");
+    watch.probe({ ua: "GPTBot", method: "" });
+    expect(bodyOf(calls[3])).not.toHaveProperty("method");
+
+    const middleware = nodeMiddleware({ token: "vdc_test", fetch: fakeFetch(calls) });
+    let finish: (() => void) | undefined;
+    middleware(
+      { headers: { "user-agent": "GPTBot/1.2" }, method: "DELETE", originalUrl: "/pricing" },
+      {
+        statusCode: 204,
+        on: (_event, listener) => {
+          finish = listener;
+        },
+      },
+      () => {},
+    );
+    finish?.();
+    expect(bodyOf(calls[4])).toMatchObject({ method: "DELETE", status: 204 });
   });
 
   it("wrapFetch resolves the token from env and caches one instance per token", async () => {

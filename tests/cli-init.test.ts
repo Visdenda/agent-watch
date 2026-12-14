@@ -377,6 +377,114 @@ describe("buildInitPlan", () => {
   });
 });
 
+describe("buildInitPlan with --endpoint", () => {
+  const ENDPOINT = "https://collector.example.com";
+
+  it("injects the endpoint into the Next.js config and keeps the token", async () => {
+    const root = await makeRoot();
+    await nextProject(root, "16.0.0");
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    const content = plan.files[0].content ?? "";
+    expect(content).toContain(`endpoint: "${ENDPOINT}"`);
+    expect(content).toContain(
+      `token: process.env.VISDENDA_TOKEN ?? "vdc_your_token",\n  endpoint: "${ENDPOINT}",`,
+    );
+  });
+
+  it("injects the endpoint into the Workers wiring", async () => {
+    const root = await makeRoot();
+    await writeText(root, "wrangler.jsonc", "{}\n");
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    const steps = plan.steps.join("\n");
+    expect(steps).toContain(`endpoint: "${ENDPOINT}"`);
+    expect(steps).toContain("env.VISDENDA_TOKEN");
+    expect(steps).toContain('tokenName: "VISDENDA_TOKEN"');
+  });
+
+  it("injects the endpoint into the Hono helper", async () => {
+    const root = await makeRoot();
+    await writeJson(root, "package.json", { dependencies: { hono: "4.6.0" } });
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    const content = plan.files[0].content ?? "";
+    expect(content).toContain(
+      `contextMiddleware({ token: "vdc_your_token", endpoint: "${ENDPOINT}" })`,
+    );
+  });
+
+  it("injects the endpoint into the manual wiring", async () => {
+    const root = await makeRoot();
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    const steps = plan.steps.join("\n");
+    expect(steps).toContain(
+      `createAgentWatch({ token: "vdc_your_token", endpoint: "${ENDPOINT}" })`,
+    );
+  });
+
+  it("keeps the Astro Cloudflare token shorthand valid", async () => {
+    const root = await makeRoot();
+    await writeJson(root, "package.json", {
+      dependencies: { astro: "7.0.0", "@astrojs/cloudflare": "14.0.0" },
+    });
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    expect(plan.files[0]?.content).toContain(
+      `createAgentWatch({ token, endpoint: "${ENDPOINT}" })`,
+    );
+  });
+
+  it("does not inject an endpoint without --endpoint", async () => {
+    const root = await makeRoot();
+    await nextProject(root, "16.0.0");
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options());
+
+    expect(plan.files[0].content ?? "").not.toContain("endpoint:");
+    expect(plan.steps.join("\n")).not.toContain("endpoint:");
+    expect(plan.warnings.some((warning) => warning.includes("Reports go to"))).toBe(false);
+  });
+
+  it("does not inject into the Workers wiring without --endpoint", async () => {
+    const root = await makeRoot();
+    await writeText(root, "wrangler.jsonc", "{}\n");
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options());
+
+    expect(plan.steps.join("\n")).not.toContain("endpoint:");
+  });
+
+  it("warns about the collector contract when --endpoint is set", async () => {
+    const root = await makeRoot();
+    await nextProject(root, "16.0.0");
+    const detection = await detectProject(root);
+
+    const plan = await buildInitPlan(detection, options({ endpoint: ENDPOINT }));
+
+    expect(
+      plan.warnings.some(
+        (warning) =>
+          warning.includes(`Reports go to ${ENDPOINT}`) &&
+          warning.includes("POST /v1/probe, /v1/probe/batch and /v1/probe/check"),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("runInit", () => {
   it("writes nothing on --dry-run", async () => {
     const root = await makeRoot();
@@ -504,5 +612,41 @@ describe("runInit", () => {
     expect(code).toBe(130);
     expect(stdout()).toContain("No files written.");
     expect(await exists(join(root, "proxy.ts"))).toBe(false);
+  });
+
+  it("runs the doctor checks after writing with --verify", async () => {
+    const root = await makeRoot();
+    await nextProject(root, "16.0.0");
+    const { io, stdout } = capture({
+      env: { VISDENDA_TOKEN: "vdc_verify_token" },
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/v1/probe/check")) {
+          return new Response(JSON.stringify({ data: { valid: true } }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const code = await runInit(options({ cwd: root, verify: true }), io);
+
+    expect(code).toBe(0);
+    expect(await exists(join(root, "proxy.ts"))).toBe(true);
+    expect(stdout()).toContain("Verification:");
+    expect(stdout()).toContain("✓ project: wired (next)");
+    expect(stdout()).toContain("✓ check: token accepted");
+    expect(stdout()).not.toContain("vdc_verify_token");
+  });
+
+  it("keeps the written files and returns 2 when --verify has no token", async () => {
+    const root = await makeRoot();
+    await nextProject(root, "16.0.0");
+    const { io, stdout } = capture({ env: {} });
+
+    const code = await runInit(options({ cwd: root, verify: true }), io);
+
+    expect(code).toBe(2);
+    expect(await exists(join(root, "proxy.ts"))).toBe(true);
+    expect(stdout()).toContain("✗ token: missing");
   });
 });

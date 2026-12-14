@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  decodeUa,
+  loadCrawlerDecoder,
   runMock,
   startMockServer,
   UsageError,
@@ -10,6 +12,20 @@ import {
   type MockServer,
   type MockServerOptions,
 } from "@visdenda/agent-watch/cli";
+
+/**
+ * 目录包对 agent-watch 是可选运行期依赖（不写进 package.json），测试里用 mock 顶替；
+ * 真实匹配逻辑由 @visdenda/ai-crawler-directory 自己的测试覆盖。
+ */
+const crawlerModule = vi.hoisted(() => {
+  const matchCrawlerEntry = (userAgent: string): { agent: string; category: string } | null => {
+    if (userAgent.includes("ThrowBot")) throw new Error("matcher exploded");
+    return userAgent.includes("GPTBot") ? { agent: "GPTBot", category: "answer-fetch" } : null;
+  };
+  return { matchCrawlerEntry };
+});
+
+vi.mock("@visdenda/ai-crawler-directory", () => crawlerModule);
 
 const ioWith = (overrides: Partial<CliIO> = {}): { io: CliIO } => {
   const io: CliIO = {
@@ -51,6 +67,15 @@ const post = (url: string, body: unknown): Promise<Response> =>
     headers: { "content-type": "application/json" },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
+
+/** JSON 模式逐行 parse：listening / event / check 各占一行。 */
+const stdoutLines = (stdout: string[]): Array<Record<string, unknown>> =>
+  stdout
+    .join("")
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
 
 describe("agent-watch mock server", () => {
   it("binds port 0, answers 204 and emits one probe event", async () => {
@@ -246,7 +271,9 @@ describe("agent-watch runMock", () => {
     const { io } = ioWith({
       stdout: (text) => {
         stdout.push(text);
-        const match = /Listening on (http:\/\/\S+)/.exec(text);
+        // 人类模式是 "Listening on URL"，--json 模式是 {"type":"listening","url":...}。
+        const match =
+          /Listening on (http:\/\/\S+)/.exec(text) ?? /"url":"(http:\/\/[^"]+)"/.exec(text);
         if (match?.[1]) resolveUrl(match[1]);
       },
       stderr: (text) => stderr.push(text),
@@ -259,6 +286,7 @@ describe("agent-watch runMock", () => {
       quiet: false,
       verbose: false,
       allowRemote: false,
+      explain: false,
       ...overrides,
     };
     const run = runMock(options, io);
@@ -278,6 +306,76 @@ describe("agent-watch runMock", () => {
 
     await expect(run).resolves.toBe(0);
     expect(stdout.join("")).toContain("/pricing  200  neg=markdown  GPTBot");
+  });
+
+  it("prints the decoded agent and category with --explain", async () => {
+    const { url, run, stdout, stderr } = await runMockOnce({ explain: true });
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_mock",
+      ua: "GPTBot/1.2",
+      path: "/pricing",
+      status: 404,
+      neg: "html",
+    });
+
+    await expect(run).resolves.toBe(0);
+    expect(stdout.join("")).toContain("GPTBot (answer-fetch)  /pricing  404  neg=html");
+    // 模块可用时不打安装提示。
+    expect(stderr.join("")).not.toContain("Install @visdenda/ai-crawler-directory");
+  });
+
+  it("adds agent and category to the JSON event with --explain", async () => {
+    const { url, run, stdout } = await runMockOnce({ explain: true, json: true });
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_mock",
+      ua: "GPTBot/1.2",
+      path: "/pricing",
+      status: 404,
+    });
+
+    await expect(run).resolves.toBe(0);
+    const event = stdoutLines(stdout).find((line) => line.type === "event");
+    expect(event).toMatchObject({
+      type: "event",
+      kind: "probe",
+      agent: "GPTBot",
+      category: "answer-fetch",
+      payload: { ua: "GPTBot/1.2", path: "/pricing" },
+    });
+  });
+
+  it("falls back to the raw UA when --explain finds no crawler", async () => {
+    const { url, run, stdout } = await runMockOnce({ explain: true, json: true });
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_mock",
+      ua: "MysteryBot/9",
+      path: "/",
+      status: 200,
+    });
+
+    await expect(run).resolves.toBe(0);
+    const event = stdoutLines(stdout).find((line) => line.type === "event");
+    expect(event).toBeDefined();
+    expect(event).not.toHaveProperty("agent");
+    expect(event).not.toHaveProperty("category");
+    expect(event?.payload).toMatchObject({ ua: "MysteryBot/9" });
+  });
+
+  it("does not crash when the crawler matcher throws", async () => {
+    const { url, run, stdout } = await runMockOnce({ explain: true });
+
+    await post(`${url}/v1/probe`, {
+      site: "vdc_mock",
+      ua: "ThrowBot/1.0",
+      path: "/",
+      status: 200,
+    });
+
+    await expect(run).resolves.toBe(0);
+    expect(stdout.join("")).toContain("/  200  ThrowBot/1.0");
   });
 
   it("prints the full redacted payload with --verbose", async () => {
@@ -311,6 +409,7 @@ describe("agent-watch runMock", () => {
       quiet: true,
       verbose: false,
       allowRemote: false,
+      explain: false,
     };
 
     const error: unknown = await runMock(options, io).catch((caught: unknown) => caught);
@@ -319,5 +418,49 @@ describe("agent-watch runMock", () => {
     expect((error as Error).message).toContain("0.0.0.0");
     expect((error as Error).message).toContain("no authentication");
     expect((error as Error).message).toContain("--allow-remote");
+  });
+});
+
+describe("agent-watch crawler decoder", () => {
+  it("decodes agent and category through an injected importer", async () => {
+    const decoder = await loadCrawlerDecoder(async () => ({
+      matchCrawlerEntry: () => ({ agent: "GPTBot", category: "answer-fetch", provider: "OpenAI" }),
+    }));
+
+    expect(decodeUa(decoder, "GPTBot/1.2")).toEqual({
+      agent: "GPTBot",
+      category: "answer-fetch",
+    });
+  });
+
+  it("returns null when the module is missing or has no matcher", async () => {
+    const missing = await loadCrawlerDecoder(async () => {
+      throw Object.assign(new Error("Cannot find package"), { code: "ERR_MODULE_NOT_FOUND" });
+    });
+    expect(missing).toBeNull();
+    expect(decodeUa(missing, "GPTBot/1.2")).toBeNull();
+    expect(decodeUa(null, "GPTBot/1.2")).toBeNull();
+
+    expect(await loadCrawlerDecoder(async () => ({ somethingElse: true }))).toBeNull();
+    expect(await loadCrawlerDecoder(async () => ({ matchCrawlerEntry: "nope" }))).toBeNull();
+  });
+
+  it("normalizes the entry shape and swallows matcher errors", async () => {
+    const shaped = await loadCrawlerDecoder(async () => ({
+      matchCrawlerEntry: () => ({ agent: "GPTBot", category: "answer-fetch", extra: 1 }),
+    }));
+    expect(decodeUa(shaped, "GPTBot/1.2")).toEqual({ agent: "GPTBot", category: "answer-fetch" });
+
+    const incomplete = await loadCrawlerDecoder(async () => ({
+      matchCrawlerEntry: () => ({ agent: "GPTBot" }),
+    }));
+    expect(decodeUa(incomplete, "GPTBot/1.2")).toBeNull();
+
+    const throwing = await loadCrawlerDecoder(async () => ({
+      matchCrawlerEntry: () => {
+        throw new Error("matcher exploded");
+      },
+    }));
+    expect(decodeUa(throwing, "GPTBot/1.2")).toBeNull();
   });
 });

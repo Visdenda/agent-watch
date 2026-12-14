@@ -145,6 +145,26 @@ const VOID_ELEMENTS = new Set([
   "wbr",
 ]);
 
+/**
+ * 从开标签起到配对闭合的截断位置：同名标签按深度配对（自闭合同名标签不计
+ * 深度、void 元素就地结束）；未闭合时删到文末——与转换器「最坏多一段噪音不会
+ * 破环」的容错假设同向（这里是删过头，同样不破环）。
+ */
+function subtreeEndOf(html: string, tagOpenAt: number, tagEndAt: number, tag: string): number {
+  const openTag = html.slice(tagOpenAt, tagEndAt + 1);
+  if (/\/\s*>$/.test(openTag) || VOID_ELEMENTS.has(tag)) return tagEndAt + 1;
+  const depthRe = new RegExp(`<(/?)${tag}(?=[\\s/>])[^>]*>`, "gi");
+  depthRe.lastIndex = tagEndAt + 1;
+  let depth = 1;
+  let match: RegExpExecArray | null;
+  while ((match = depthRe.exec(html)) !== null) {
+    if (/\/\s*>$/.test(match[0])) continue; // 自闭合同名标签不影响深度
+    depth += match[1] === "/" ? -1 : 1;
+    if (depth === 0) return match.index + match[0].length;
+  }
+  return html.length;
+}
+
 function removeDataCopyIgnoreSubtrees(html: string): string {
   let out = html;
   let searchFrom = 0;
@@ -167,28 +187,54 @@ function removeDataCopyIgnoreSubtrees(html: string): string {
     }
     const tagEndAt = openTagEndAt;
     const tag = tagNameMatch[1].toLowerCase();
-    const openTag = out.slice(tagOpenAt, tagEndAt + 1);
-    const selfClosing = /\/\s*>$/.test(openTag) || VOID_ELEMENTS.has(tag);
-    let cutEnd: number;
-    if (selfClosing) {
-      cutEnd = tagEndAt + 1;
-    } else {
-      const depthRe = new RegExp(`<(/?)${tag}(?=[\\s/>])[^>]*>`, "gi");
-      depthRe.lastIndex = tagEndAt + 1;
-      let depth = 1;
-      cutEnd = out.length;
-      let match: RegExpExecArray | null;
-      while ((match = depthRe.exec(out)) !== null) {
-        if (/\/\s*>$/.test(match[0])) continue; // 自闭合同名标签不影响深度
-        depth += match[1] === "/" ? -1 : 1;
-        if (depth === 0) {
-          cutEnd = match.index + match[0].length;
-          break;
-        }
-      }
-    }
+    const cutEnd = subtreeEndOf(out, tagOpenAt, tagEndAt, tag);
     out = out.slice(0, tagOpenAt) + out.slice(cutEnd);
     searchFrom = tagOpenAt;
+  }
+}
+
+const OPEN_TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+
+/**
+ * 开标签是否「默认不可见」：`hidden` 属性 / `aria-hidden="true"` / class 里的裸
+ * `hidden` token。响应式变体（`sm:hidden`）不算——它只在某个断点隐藏，仍是另一
+ * 断点的可见版本，整棵摘掉会丢内容。属性值里的 "hidden" 字样（`title="hidden"`）
+ * 也不是标记：先把引号值抹掉再找裸属性。
+ */
+function isHiddenOpenTag(attrsRaw: string): boolean {
+  const attrs = parseAttrs(attrsRaw);
+  // 布尔属性：React SSR 把 `hidden` 写成 `hidden=""`，Astro 写裸 `hidden`；两种都算。
+  if (attrs.hidden !== undefined) return true;
+  if ((attrs["aria-hidden"] ?? "").trim().toLowerCase() === "true") return true;
+  const unquoted = attrsRaw.replace(/"[^"]*"|'[^']*'/g, '""');
+  // 裸布尔写法（无 `=`）才按命中处理：`aria-hidden="false"` 去掉值后不匹配这里的 lookahead。
+  if (/(?:^|\s)(?:aria-)?hidden(?=\s|\/?$)/i.test(unquoted)) return true;
+  return (attrs.class ?? "").split(/\s+/).includes("hidden");
+}
+
+/**
+ * 摘除默认不可见的子树（`hidden` / `aria-hidden="true"` / class 裸 `hidden`）：
+ * 服务端渲染会把移动/桌面两套文案和 JS 控制的进度占位一起写进 HTML，.md 面只该
+ * 保留可见正文。与 data-copy-ignore 同一套平衡删除，位置在脚本/样式剥离之后
+ * （先剥 script 才不会把里面的假标签当结构）。
+ */
+function removeHiddenSubtrees(html: string): string {
+  let out = html;
+  let from = 0;
+  for (;;) {
+    OPEN_TAG_RE.lastIndex = from;
+    const match = OPEN_TAG_RE.exec(out);
+    if (!match) return out;
+    const tag = match[1].toLowerCase();
+    if (!isHiddenOpenTag(match[2] ?? "")) {
+      from = match.index + match[0].length;
+      continue;
+    }
+    const tagOpenAt = match.index;
+    const tagEndAt = tagOpenAt + match[0].length - 1;
+    const cutEnd = subtreeEndOf(out, tagOpenAt, tagEndAt, tag);
+    out = out.slice(0, tagOpenAt) + out.slice(cutEnd);
+    from = tagOpenAt;
   }
 }
 
@@ -204,6 +250,9 @@ export function stripChrome(html: string): string {
   // 标记子树先于 nav/表单剥离：标记内的表单控件随子树一并消失（脚本/样式已由
   // 前两步剥掉），标记外的 nav/表单仍走原有规则，两套机制互不抢占。
   s = removeDataCopyIgnoreSubtrees(s);
+  // 默认不可见的子树（hidden / aria-hidden / class 裸 hidden）：响应式双份文案与
+  // JS 进度占位都不该进正文（见 removeHiddenSubtrees）。
+  s = removeHiddenSubtrees(s);
   s = s.replace(/<(header|footer|nav)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   s = s.replace(/<(select|textarea|button)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   s = s.replace(/<input\b[^>]*>/gi, "");
@@ -262,6 +311,18 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
   const preBuf: string[] = [];
   let bq = 0;
   let lineStart = true;
+  // 行内元素边界（见 emitText/armInlineBoundary）：HTML 里相邻内联元素
+  // （`<span>Fix the page.</span><span>Prove it landed.</span>`）没有源空格，
+  // 直接拼接会把两句粘成一个词；服务端 `.md` 面必须保住词间空格。
+  let lastChar = "";
+  let pendingJoin: string | null = null;
+  /** 当前所处的标题层级（>0 时块级子元素用空格接续，不换行）。 */
+  let headingDepth = 0;
+  // 透明内联标签的配对栈：带 Tailwind 裸 `block` 类的 span 是块（H1 两行、
+  // 卡片行），纯标签名分不出这种边界，只能按 class 补换行。
+  const transparentStack: Array<{ name: string; block: boolean }> = [];
+
+  const tokenRe = /(<[^>]*>|[^<]+)/g;
 
   const sink = (): string[] => {
     if (inPre) return preBuf;
@@ -287,6 +348,81 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
     lineStart = text === "" ? lineStart : text.endsWith("\n");
   };
 
+  /** 结构化换行：清边界状态，免得换行后的首段文本又被补一个行首空格。 */
+  const emitBreak = (text: string): void => {
+    pendingJoin = null;
+    emit(text);
+    lastChar = text;
+  };
+
+  /**
+   * 块边界但只在当前行已有可见内容时换行：`<h1><span class="block">` 的块子元素
+   * 紧跟标题标记（`"# "` 之后），无条件补 `\n\n` 会把 `# ` 单独留成一行。
+   */
+  const breakIfContent = (): void => {
+    if (lastChar !== "" && !/\s/.test(lastChar)) emitBreak("\n\n");
+    else pendingJoin = null;
+  };
+
+  /**
+   * 标题内的块级子元素（首页 H1 用 `<span class="block">` 排两行）不能换行：
+   * 换行会把后半句踢出 H1，`.md` 的 `# …` 只剩半句，和 HTML H1 对不上（审计的
+   * heading parity 判 warn）。用空格接起来，语义仍是一个标题。
+   */
+  const headingJoin = (): void => {
+    if (lastChar !== "" && !/\s/.test(lastChar)) {
+      emit(" ");
+      lastChar = " ";
+    }
+    pendingJoin = null;
+  };
+
+  /** 右侧是绑定标点（逗号/句点/闭括号…）：与左侧连写，不插空格。 */
+  const BIND_RIGHT = /^[,.;:!?%)\]}>…’”"']/;
+  /** 左侧是开括号/引号/破折号：同样连写。 */
+  const BIND_LEFT = /[(\[{<"“‘–—-]$/;
+  const WORD_LEFT = /[\p{L}\p{N}]$/u;
+  const SENTENCE_LEFT = /[.!?…]$/;
+
+  const needsSeparator = (left: string, right: string): boolean => {
+    if (/\s/.test(left) || /\s/.test(right)) return false;
+    if (BIND_RIGHT.test(right) || BIND_LEFT.test(left)) return false;
+    // `.` 后接新词是句子边界（"Fix the page.Prove"），必须补空格；其余标点相邻不补。
+    return WORD_LEFT.test(left) || SENTENCE_LEFT.test(left);
+  };
+
+  /** 文本节点：跨内联边界的词间空格在这里补齐（HTML 源里没有那个空格）。 */
+  const emitText = (raw: string): void => {
+    let text = decodeEntities(raw);
+    if (pendingJoin !== null && text !== "") {
+      if (needsSeparator(pendingJoin, text[0] as string)) text = ` ${text}`;
+      pendingJoin = null;
+    }
+    if (!text) return;
+    emit(text);
+    lastChar = text[text.length - 1] as string;
+  };
+
+  /** 内联元素开/闭：记住边界左侧字符，等下段文本到来时判断要不要空格。 */
+  const armInlineBoundary = (): void => {
+    pendingJoin = lastChar === "" || /\s/.test(lastChar) ? null : lastChar;
+  };
+
+  /**
+   * 标记型内联元素（strong/a/img…）在标记前消费边界：先看后一个文本首字符再
+   * 决定补不补空格，避免把空格塞进 `**bold**` / `[text](url)` 标记内部。
+   * 只取最近 200 字符做前瞻（docs 页内联标签多，不扫描整篇）。
+   */
+  const resolveJoinBeforeMarker = (): void => {
+    if (pendingJoin === null) return;
+    const lookahead = fragment
+      .slice(tokenRe.lastIndex, tokenRe.lastIndex + 200)
+      .replace(/<[^>]*>/g, "");
+    const nextChar = lookahead.trimStart()[0];
+    if (nextChar && needsSeparator(pendingJoin, nextChar)) emit(" ");
+    pendingJoin = null;
+  };
+
   const flushPre = (): void => {
     const code = preBuf.join("").replace(/^\n+|\s+$/g, "");
     if (code) {
@@ -294,6 +430,8 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
       out.push(`\n\n\u0000FENCED${fenced.length - 1}\u0000\n\n`);
     }
     preBuf.length = 0;
+    pendingJoin = null;
+    lastChar = "\n";
   };
 
   const flushTable = (): void => {
@@ -315,14 +453,15 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
       out.push(`\n\n${lines.join("\n")}\n\n`);
     }
     table = null;
+    pendingJoin = null;
+    lastChar = "\n";
   };
 
-  const tokenRe = /(<[^>]*>|[^<]+)/g;
   let tok: RegExpExecArray | null;
   while ((tok = tokenRe.exec(fragment)) !== null) {
     const chunk = tok[0];
     if (!chunk.startsWith("<")) {
-      emit(decodeEntities(chunk));
+      emitText(chunk);
       continue;
     }
     const nameMatch = /^<\/?([a-zA-Z][a-zA-Z0-9]*)/.exec(chunk);
@@ -347,24 +486,26 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
 
     const heading = /^h([1-6])$/.exec(name);
     if (heading) {
-      emit(isClose ? "\n\n" : `\n\n${"#".repeat(Number(heading[1]))} `);
+      if (isClose) headingDepth = Math.max(headingDepth - 1, 0);
+      else headingDepth += 1;
+      emitBreak(isClose ? "\n\n" : `\n\n${"#".repeat(Number(heading[1]))} `);
       continue;
     }
     if (name === "br") {
-      emit("\n");
+      emitBreak("\n");
       continue;
     }
     if (name === "hr") {
-      emit("\n\n---\n\n");
+      emitBreak("\n\n---\n\n");
       continue;
     }
     if (name === "ul" || name === "ol") {
       if (!isClose) {
         listStack.push({ ordered: name === "ol", count: 0 });
-        emit("\n");
+        emitBreak("\n");
       } else {
         listStack.pop();
-        emit("\n");
+        emitBreak("\n");
       }
       continue;
     }
@@ -376,12 +517,14 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
           top.count += 1;
           bullet = `${top.count}. `;
         }
-        emit(`\n${"  ".repeat(Math.max(listStack.length - 1, 0))}${bullet}`);
+        emitBreak(`\n${"  ".repeat(Math.max(listStack.length - 1, 0))}${bullet}`);
       }
       continue;
     }
     if (name === "a") {
       if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
         // React 属性转义（&amp; 等）先解码，否则含查询串的链接会坏。
         const rawHref = attrs.href ? decodeEntities(attrs.href) : "";
         linkBufs.push([]);
@@ -393,20 +536,28 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
           const text = buf.join("").replace(/\s+/g, " ").trim();
           if (text) emit(href ? `[${text}](${href})` : text);
         }
+        armInlineBoundary();
       }
       continue;
     }
     if (name === "img") {
       if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
         const alt = (attrs.alt ?? "").replace(/[\[\]]/g, "").trim();
         const rawSrc = attrs.src ? decodeEntities(attrs.src) : "";
         const src = rawSrc ? resolveUrl(rawSrc, pageUrl) : null;
-        if (alt && src) emit(`![${alt}](${src})`);
+        if (alt && src) {
+          emit(`![${alt}](${src})`);
+          lastChar = alt[alt.length - 1] as string;
+          armInlineBoundary();
+        }
       }
       continue;
     }
     if (name === "pre") {
       if (!isClose) {
+        pendingJoin = null;
         const langMatch = /language-([\w+-]+)/.exec(attrs.class ?? "");
         preLang = langMatch ? langMatch[1] : "";
         inPre = true;
@@ -417,28 +568,48 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
       continue;
     }
     if (name === "strong" || name === "b") {
+      if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
+      }
       emit("**");
+      if (isClose) armInlineBoundary();
       continue;
     }
     if (name === "em" || name === "i") {
+      if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
+      }
       emit("*");
+      if (isClose) armInlineBoundary();
       continue;
     }
     if (name === "code") {
+      if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
+      }
       emit("`");
+      if (isClose) armInlineBoundary();
       continue;
     }
     if (name === "s" || name === "strike" || name === "del") {
+      if (!isClose) {
+        armInlineBoundary();
+        resolveJoinBeforeMarker();
+      }
       emit("~~");
+      if (isClose) armInlineBoundary();
       continue;
     }
     if (name === "blockquote") {
       if (!isClose) {
         bq += 1;
-        emit("\n\n");
+        emitBreak("\n\n");
       } else {
         bq = Math.max(bq - 1, 0);
-        emit("\n\n");
+        emitBreak("\n\n");
       }
       continue;
     }
@@ -466,10 +637,29 @@ export function fragmentToMarkdown(fragment: string, pageUrl: string): string {
       continue;
     }
     if (BLOCK_OPEN.has(name)) {
-      emit("\n\n");
+      emitBreak("\n\n");
       continue;
     }
-    // 其余行内/未知标签透明：只保留子文本。
+    // 透明内联/未知标签：包在 <a>/<strong> 里的使用仍走各自分支；这里也认
+    // Tailwind 裸 `block` class——`<span class="block">` 是块级容器（H1 两行、
+    // 卡片行），不补换行就会把两行标题粘成一个词。
+    if (!isClose) {
+      const block = (parseAttrs(chunk).class ?? "").split(/\s+/).includes("block");
+      if (!VOID_ELEMENTS.has(name) && !/\/\s*>$/.test(chunk)) {
+        transparentStack.push({ name, block });
+      }
+      if (block) {
+        if (headingDepth > 0) headingJoin();
+        else breakIfContent();
+      } else armInlineBoundary();
+    } else {
+      const index = transparentStack.map((entry) => entry.name).lastIndexOf(name);
+      const entry = index === -1 ? undefined : transparentStack.splice(index, 1)[0];
+      if (entry?.block) {
+        if (headingDepth > 0) headingJoin();
+        else breakIfContent();
+      } else armInlineBoundary();
+    }
   }
   if (inPre) {
     inPre = false;

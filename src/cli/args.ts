@@ -1,6 +1,15 @@
 import { parseArgs } from "node:util";
 
-import type { CheckOptions, FrameworkId, InitOptions, MockOptions } from "./types";
+import type {
+  CheckOptions,
+  CiOptions,
+  DoctorOptions,
+  ExplainOptions,
+  FrameworkId,
+  InitOptions,
+  MockOptions,
+  ReportOptions,
+} from "./types";
 
 /** 参数错误统一走这里：`runCli` 捕获后输出到 stderr 并退出 2。 */
 export class UsageError extends Error {
@@ -10,7 +19,15 @@ export class UsageError extends Error {
   }
 }
 
-export type CliCommand = "init" | "check" | "mock" | "help";
+export type CliCommand =
+  | "init"
+  | "check"
+  | "doctor"
+  | "ci"
+  | "mock"
+  | "report"
+  | "explain"
+  | "help";
 
 export type ParsedCli = {
   command: CliCommand;
@@ -19,8 +36,12 @@ export type ParsedCli = {
   json: boolean;
   verbose: boolean;
   check: CheckOptions;
+  doctor: DoctorOptions;
+  ci: CiOptions;
   mock: MockOptions;
   init: InitOptions;
+  report: ReportOptions;
+  explain: ExplainOptions;
 };
 
 const FRAMEWORKS: ReadonlyArray<FrameworkId> = [
@@ -41,9 +62,48 @@ const FRAMEWORKS: ReadonlyArray<FrameworkId> = [
 
 const GLOBAL_OPTIONS = new Set(["help", "version", "json", "verbose"]);
 const COMMAND_OPTIONS: Record<Exclude<CliCommand, "help">, ReadonlySet<string>> = {
-  init: new Set([...GLOBAL_OPTIONS, "cwd", "framework", "yes", "dry-run", "force"]),
+  init: new Set([
+    ...GLOBAL_OPTIONS,
+    "cwd",
+    "framework",
+    "yes",
+    "dry-run",
+    "force",
+    "endpoint",
+    "verify",
+  ]),
   check: new Set([...GLOBAL_OPTIONS, "token", "endpoint", "timeout"]),
-  mock: new Set([...GLOBAL_OPTIONS, "token", "host", "port", "once", "quiet", "allow-remote"]),
+  doctor: new Set([
+    ...GLOBAL_OPTIONS,
+    "cwd",
+    "token",
+    "endpoint",
+    "url",
+    "ua",
+    "verify",
+    "timeout",
+  ]),
+  ci: new Set([...GLOBAL_OPTIONS, "cwd", "token", "endpoint", "url", "ua", "verify", "timeout"]),
+  mock: new Set([
+    ...GLOBAL_OPTIONS,
+    "token",
+    "host",
+    "port",
+    "once",
+    "quiet",
+    "allow-remote",
+    "explain",
+  ]),
+  report: new Set([
+    ...GLOBAL_OPTIONS,
+    "api-key",
+    "site",
+    "days",
+    "endpoint",
+    "with-citations",
+    "with-referrals",
+  ]),
+  explain: new Set([...GLOBAL_OPTIONS, "api-key", "site", "days", "endpoint", "with-citations"]),
 };
 
 const OPTIONS = {
@@ -53,6 +113,9 @@ const OPTIONS = {
   verbose: { type: "boolean" },
   token: { type: "string" },
   endpoint: { type: "string" },
+  url: { type: "string" },
+  ua: { type: "string" },
+  verify: { type: "boolean" },
   timeout: { type: "string" },
   cwd: { type: "string" },
   framework: { type: "string" },
@@ -64,6 +127,12 @@ const OPTIONS = {
   once: { type: "boolean" },
   quiet: { type: "boolean" },
   "allow-remote": { type: "boolean" },
+  "api-key": { type: "string" },
+  site: { type: "string" },
+  days: { type: "string" },
+  "with-citations": { type: "boolean" },
+  "with-referrals": { type: "boolean" },
+  explain: { type: "boolean" },
 } as const;
 
 const valueOf = (
@@ -92,6 +161,15 @@ const intOf = (
   return value;
 };
 
+/** report/explain 的窗口只接受 7/28/30，与后端 trafficRangeQuerySchema 同源。 */
+const daysOf = (raw: string | undefined): ReportOptions["days"] => {
+  if (raw === undefined) return 7;
+  if (!/^\d+$/.test(raw)) throw new UsageError("--days must be an integer");
+  const value = Number(raw);
+  if (value === 7 || value === 28 || value === 30) return value;
+  throw new UsageError("--days must be one of 7, 28, 30");
+};
+
 const endpointOf = (raw: string | undefined): string | undefined => {
   if (raw === undefined) return undefined;
   let url: URL;
@@ -106,14 +184,77 @@ const endpointOf = (raw: string | undefined): string | undefined => {
   return raw.trim();
 };
 
+const urlOf = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new UsageError("--url must be an absolute http(s) URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new UsageError("--url must be an absolute http(s) URL");
+  }
+  return raw.trim();
+};
+
+const uaOf = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined;
+  const ua = raw.trim();
+  if (ua === "") throw new UsageError("--ua must not be empty");
+  return ua;
+};
+
+const HELP_TOPICS = ["init", "check", "doctor", "ci", "mock", "report", "explain"] as const;
+type CommandTopic = (typeof HELP_TOPICS)[number];
+
+const isCommandTopic = (value: string | undefined): value is CommandTopic =>
+  value !== undefined && (HELP_TOPICS as readonly string[]).includes(value);
+
 const commandOf = (positionals: string[]): { command: CliCommand; rest: string[] } => {
   const [raw, ...rest] = positionals;
   if (!raw) return { command: "help", rest };
-  if (raw === "help" || raw === "init" || raw === "check" || raw === "mock") {
-    return { command: raw, rest };
-  }
+  if (raw === "help" || isCommandTopic(raw)) return { command: raw, rest };
   throw new UsageError(`Unknown command "${raw}". Run agent-watch --help.`);
 };
+
+/** 只填当前命令的格子，其余命令保持离线缺省值，避免每个返回点都抄一遍。 */
+const blank = (): Omit<ParsedCli, "command" | "help" | "version" | "json" | "verbose"> => ({
+  check: { json: false, verbose: false },
+  doctor: {
+    cwd: process.cwd(),
+    verify: false,
+    json: false,
+    verbose: false,
+  },
+  ci: {
+    cwd: process.cwd(),
+    verify: true,
+    json: false,
+    verbose: false,
+  },
+  mock: {
+    host: "127.0.0.1",
+    port: 4319,
+    json: false,
+    once: false,
+    quiet: false,
+    verbose: false,
+    allowRemote: false,
+    explain: false,
+  },
+  init: {
+    cwd: process.cwd(),
+    yes: false,
+    dryRun: false,
+    force: false,
+    verify: false,
+    json: false,
+    verbose: false,
+  },
+  report: { days: 7, json: false, verbose: false },
+  explain: { days: 7, json: false, verbose: false, path: "" },
+});
 
 /**
  * 一条 parseArgs 覆盖所有命令，再按命令校验选项。
@@ -128,31 +269,14 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
   const wantsHelp = argv.some((arg) => arg === "--help" || arg === "-h");
   const wantsVersion = argv.some((arg) => arg === "--version" || arg === "-v");
   if (wantsHelp || wantsVersion) {
-    const topic = argv.find((arg) => arg === "init" || arg === "check" || arg === "mock");
+    const topic = argv.find(isCommandTopic);
     return {
-      command: (topic ?? "help") as CliCommand,
+      ...blank(),
+      command: topic ?? "help",
       help: wantsHelp,
       version: wantsVersion,
       json: argv.includes("--json"),
       verbose: argv.includes("--verbose"),
-      check: { json: false, verbose: false },
-      mock: {
-        host: "127.0.0.1",
-        port: 4319,
-        json: false,
-        once: false,
-        quiet: false,
-        verbose: false,
-        allowRemote: false,
-      },
-      init: {
-        cwd: process.cwd(),
-        yes: false,
-        dryRun: false,
-        force: false,
-        json: false,
-        verbose: false,
-      },
     };
   }
 
@@ -175,86 +299,35 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
 
   if (help || version) {
     return {
+      ...blank(),
       command,
       help,
       version,
       json: boolOf(values, "json"),
       verbose: boolOf(values, "verbose"),
-      check: { json: false, verbose: false },
-      mock: {
-        host: "127.0.0.1",
-        port: 4319,
-        json: false,
-        once: false,
-        quiet: false,
-        verbose: false,
-        allowRemote: false,
-      },
-      init: {
-        cwd: process.cwd(),
-        yes: false,
-        dryRun: false,
-        force: false,
-        json: false,
-        verbose: false,
-      },
     };
   }
 
   if (command === "help") {
     const topic = rest[0];
-    if (topic === "init" || topic === "check" || topic === "mock") {
+    if (isCommandTopic(topic)) {
       return {
+        ...blank(),
         command: topic,
         help: true,
         version: false,
         json: false,
         verbose: false,
-        check: { json: false, verbose: false },
-        mock: {
-          host: "127.0.0.1",
-          port: 4319,
-          json: false,
-          once: false,
-          quiet: false,
-          verbose: false,
-          allowRemote: false,
-        },
-        init: {
-          cwd: process.cwd(),
-          yes: false,
-          dryRun: false,
-          force: false,
-          json: false,
-          verbose: false,
-        },
       };
     }
     if (rest.length > 0) throw new UsageError(`Unknown help topic "${rest[0]}".`);
     return {
+      ...blank(),
       command,
       help: false,
       version: false,
       json: boolOf(values, "json"),
       verbose: boolOf(values, "verbose"),
-      check: { json: false, verbose: false },
-      mock: {
-        host: "127.0.0.1",
-        port: 4319,
-        json: false,
-        once: false,
-        quiet: false,
-        verbose: false,
-        allowRemote: false,
-      },
-      init: {
-        cwd: process.cwd(),
-        yes: false,
-        dryRun: false,
-        force: false,
-        json: false,
-        verbose: false,
-      },
     };
   }
 
@@ -263,8 +336,13 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
     if (!allowed.has(key)) throw new UsageError(`Unknown option "--${key}" for "${command}".`);
   }
 
-  const maxPositionals = command === "init" ? 1 : 0;
-  if (rest.length > maxPositionals) {
+  if (command === "explain") {
+    if (rest.length !== 1) {
+      throw new UsageError(
+        "explain requires exactly one path (for example: explain /docs/missing).",
+      );
+    }
+  } else if (rest.length > (command === "init" ? 1 : 0)) {
     throw new UsageError(
       command === "init"
         ? "init accepts at most one directory."
@@ -279,6 +357,7 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
 
   if (command === "check") {
     return {
+      ...blank(),
       command,
       help: false,
       version: false,
@@ -291,34 +370,67 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
         json,
         verbose,
       },
-      mock: {
-        host: "127.0.0.1",
-        port: 4319,
-        json: false,
-        once: false,
-        quiet: false,
-        verbose: false,
-        allowRemote: false,
+    };
+  }
+
+  if (command === "doctor" || command === "ci") {
+    const verify = command === "ci" ? true : boolOf(values, "verify");
+    const url = urlOf(valueOf(values, "url"));
+    const ua = uaOf(valueOf(values, "ua"));
+    const timeoutMs = intOf(valueOf(values, "timeout"), "timeout", 50, 30_000);
+    if (command === "ci") {
+      const missing: string[] = [];
+      if (url === undefined) missing.push("--url");
+      if (token === undefined || token.trim() === "") missing.push("--token");
+      if (endpoint === undefined) missing.push("--endpoint");
+      if (missing.length > 0) {
+        throw new UsageError(`ci requires ${missing.join(", ")} (non-interactive delivery check).`);
+      }
+    }
+    if (verify && url === undefined) {
+      throw new UsageError("doctor --verify requires --url <url> (the page to probe).");
+    }
+    const cwd = valueOf(values, "cwd") ?? process.cwd();
+    return {
+      ...blank(),
+      command,
+      help: false,
+      version: false,
+      json,
+      verbose,
+      doctor: {
+        cwd,
+        token,
+        endpoint,
+        url,
+        ua,
+        verify,
+        timeoutMs,
+        json,
+        verbose,
       },
-      init: {
-        cwd: process.cwd(),
-        yes: false,
-        dryRun: false,
-        force: false,
-        json: false,
-        verbose: false,
+      ci: {
+        cwd,
+        token,
+        endpoint,
+        url,
+        ua,
+        verify,
+        timeoutMs,
+        json,
+        verbose,
       },
     };
   }
 
   if (command === "mock") {
     return {
+      ...blank(),
       command,
       help: false,
       version: false,
       json,
       verbose,
-      check: { json: false, verbose: false },
       mock: {
         host: valueOf(values, "host") ?? "127.0.0.1",
         port: intOf(valueOf(values, "port"), "port", 0, 65_535) ?? 4319,
@@ -328,15 +440,31 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
         quiet: boolOf(values, "quiet"),
         verbose,
         allowRemote: boolOf(values, "allow-remote"),
+        explain: boolOf(values, "explain"),
       },
-      init: {
-        cwd: process.cwd(),
-        yes: false,
-        dryRun: false,
-        force: false,
-        json: false,
-        verbose: false,
-      },
+    };
+  }
+
+  if (command === "report" || command === "explain") {
+    const report: ReportOptions = {
+      apiKey: valueOf(values, "api-key"),
+      site: valueOf(values, "site"),
+      days: daysOf(valueOf(values, "days")),
+      endpoint,
+      withCitations: boolOf(values, "with-citations"),
+      withReferrals: boolOf(values, "with-referrals"),
+      json,
+      verbose,
+    };
+    return {
+      ...blank(),
+      command,
+      help: false,
+      version: false,
+      json,
+      verbose,
+      report,
+      explain: { ...report, path: command === "explain" ? rest[0] : "" },
     };
   }
 
@@ -352,27 +480,20 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
   }
 
   return {
+    ...blank(),
     command,
     help: false,
     version: false,
     json,
     verbose,
-    check: { json: false, verbose: false },
-    mock: {
-      host: "127.0.0.1",
-      port: 4319,
-      json: false,
-      once: false,
-      quiet: false,
-      verbose: false,
-      allowRemote: false,
-    },
     init: {
       cwd: cwdOption ?? rest[0] ?? process.cwd(),
       framework: framework as FrameworkId | undefined,
+      endpoint,
       yes: boolOf(values, "yes"),
       dryRun: boolOf(values, "dry-run"),
       force: boolOf(values, "force"),
+      verify: boolOf(values, "verify"),
       json,
       verbose,
     },

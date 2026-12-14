@@ -6,7 +6,8 @@ Covers payload protocols 1–2.
 
 ## Scope
 
-Wire contract only. Not covered: read APIs, MCP, post-ingest processing.
+Wire contract only. Not covered: read APIs, MCP, post-ingest processing. The read model at the end
+is a non-normative sketch for self-hosted collectors; it does not extend this contract.
 
 ## What stays private
 
@@ -38,21 +39,22 @@ the protocol never answers `429`.
 Body of `/v1/probe`; each `events` element on `/v1/probe/batch` minus `site`. Limits are inclusive
 character counts unless int; over-limit rejects the event.
 
-| Field        | Type                     | Req | Limit        | Notes                                        |
-| ------------ | ------------------------ | --- | ------------ | -------------------------------------------- |
-| `site`       | string                   | yes | 8–64         | Token `vdc_…`.                               |
-| `ua`         | string                   | yes | 1–512        | Raw `User-Agent`; empty invalid.             |
-| `path`       | string                   | no  | ≤ 512        | Pathname; default `/`.                       |
-| `status`     | int                      | no  | 100–599      | Observed status; `304` meaningful.           |
-| `ip`         | string                   | no  | ≤ 45         | First hop; not format-validated.             |
-| `ref`        | string                   | no  | ≤ 1024       | Raw `Referer`; host kept only.               |
-| `utm`        | string                   | no  | ≤ 64         | Normalized `utm_source`; only without `ref`. |
-| `neg`        | `"html"` \| `"markdown"` | no  | —            | Negotiated format.                           |
-| `dur`        | int                      | no  | 0–600000     | Handler time, ms.                            |
-| `country`    | string                   | no  | `^[A-Z]{2}$` | Alpha-2; `XX`/`T1` → `400`.                  |
-| `colo`       | string                   | no  | `^[A-Z]{3}$` | Edge node, not visitor geography.            |
-| `host`       | string                   | no  | 1–253        | Request authority; only with `webBotAuth`.   |
-| `webBotAuth` | object                   | no  | below        | RFC 9421 headers.                            |
+| Field        | Type                     | Req | Limit        | Notes                                                                                                     |
+| ------------ | ------------------------ | --- | ------------ | --------------------------------------------------------------------------------------------------------- |
+| `site`       | string                   | yes | 8–64         | Token `vdc_…`.                                                                                            |
+| `ua`         | string                   | yes | 1–512        | Raw `User-Agent`; empty invalid.                                                                          |
+| `path`       | string                   | no  | ≤ 512        | Pathname; default `/`.                                                                                    |
+| `status`     | int                      | no  | 100–599      | Observed status; `304` meaningful.                                                                        |
+| `method`     | string                   | no  | 1–10         | `GET`\|`HEAD`\|`POST`\|`PUT`\|`PATCH`\|`DELETE`\|`OPTIONS`; omit when the adapter cannot see the request. |
+| `ip`         | string                   | no  | ≤ 45         | First hop; not format-validated.                                                                          |
+| `ref`        | string                   | no  | ≤ 1024       | Raw `Referer`; host kept only.                                                                            |
+| `utm`        | string                   | no  | ≤ 64         | Normalized `utm_source`; only without `ref`.                                                              |
+| `neg`        | `"html"` \| `"markdown"` | no  | —            | Negotiated format.                                                                                        |
+| `dur`        | int                      | no  | 0–600000     | Handler time, ms.                                                                                         |
+| `country`    | string                   | no  | `^[A-Z]{2}$` | Alpha-2; `XX`/`T1` → `400`.                                                                               |
+| `colo`       | string                   | no  | `^[A-Z]{3}$` | Edge node, not visitor geography.                                                                         |
+| `host`       | string                   | no  | 1–253        | Request authority; only with `webBotAuth`.                                                                |
+| `webBotAuth` | object                   | no  | below        | RFC 9421 headers.                                                                                         |
 
 `v: 2` is advisory: the reference collector ignores it and never dispatches on it. A missing `v`
 does not downgrade the payload — the protocol is the field set, and 0.4.x sends the protocol-2 set
@@ -102,9 +104,10 @@ invalid; anything else → unreachable.
   protocol-1 payloads and must keep doing so, and never dispatches on `v`: 0.4.x carries the
   protocol-2 set with no marker.
 - Protocol 3 is undefined; clients keep sending 2. Add-only: ignore unknown fields both ways, and a
-  new optional field is not a bump.
+  new optional field is not a bump. `method` (uppercase HTTP method) is such an add-only optional
+  field; protocol 3 remains undefined.
 - Package version ≠ protocol version: `0.4.0` first spoke protocol 2 (see
-  `AGENT_WATCH_MIN_VERSION`); `0.5.x` still speaks 2.
+  `AGENT_WATCH_MIN_VERSION`); `0.9.x` still speaks 2.
 
 ## Markdown negotiation (client-side, optional)
 
@@ -125,9 +128,38 @@ unchanged, and `Content-Signal` passes through untouched.
 
 ## Compatibility
 
-| Sender                 | Wire shape                                                       | Handling                  |
-| ---------------------- | ---------------------------------------------------------------- | ------------------------- |
-| Before 0.4.0           | `site, ua, path, status?, ip?`; no `v`                           | Protocol 1.               |
-| 0.4.0–0.4.x            | Protocol 2 field set; no `v`                                     | Accept; never key on `v`. |
-| 0.5.0+ (current 0.5.5) | Protocol 2 with `v: 2`; `host`/`webBotAuth` optional since 0.5.4 | Protocol 2.               |
-| Future clients         | May add fields; `v` absent, `2`, or larger                       | Ignore unknown fields.    |
+| Sender                 | Wire shape                                                                          | Handling                  |
+| ---------------------- | ----------------------------------------------------------------------------------- | ------------------------- |
+| Before 0.4.0           | `site, ua, path, status?, ip?`; no `v`                                              | Protocol 1.               |
+| 0.4.0–0.4.x            | Protocol 2 field set; no `v`                                                        | Accept; never key on `v`. |
+| 0.5.0+ (current 0.9.0) | Protocol 2 with `v: 2`; `host`/`webBotAuth` optional since 0.5.4; `method` optional | Protocol 2.               |
+| Future clients         | May add fields; `v` absent, `2`, or larger                                          | Ignore unknown fields.    |
+
+## Read model (reference, non-normative)
+
+This section is explanatory only. Read APIs, their authentication, MCP and aggregation are **not**
+part of the wire contract above, and a collector may expose none of them. It exists so a
+self-hosted collector knows the minimum it has to retain.
+
+Store one record per accepted event, built from the payload plus one collector-generated field:
+
+| Field        | Source                | Notes                                       |
+| ------------ | --------------------- | ------------------------------------------- |
+| `site`       | payload               | Which site the event belongs to.            |
+| `ua`         | payload               | Raw user agent; matching stays server-side. |
+| `path`       | payload, default `/`  | Request pathname.                           |
+| `status`     | payload, when known   | Absent for request-only wiring.             |
+| `method`     | payload, when known   | Uppercase HTTP method; optional.            |
+| `ip`         | payload, when sent    | Verification input; not a report field.     |
+| `ref`        | payload, when present | Referrer; host is the useful part.          |
+| `neg`        | payload, when present | `html` or `markdown`.                       |
+| `receivedAt` | collector clock       | Ingest time, not the request time.          |
+
+Aggregates are derived from those events, not stored as a second truth: group by day, agent, path
+and status, with the agent matched from `ua`. Identity verdicts, budgets, retention, alerts and
+cross-source joins are product decisions, not protocol ones.
+
+The reference implementation in
+[`examples/agent-watch-self-hosted-collector`](https://github.com/Visdenda/agent-watch/tree/main/examples/agent-watch-self-hosted-collector)
+writes accepted events as JSONL and renders an HTML detail table; it performs no IP-range or
+reverse-DNS verification.

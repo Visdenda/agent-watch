@@ -8,11 +8,16 @@ export { parseCliArgs, UsageError, type CliCommand, type ParsedCli } from "./arg
 export { runCli } from "./run";
 export { buildInitPlan, detectProject, runInit } from "./init";
 export { runCheck } from "./check";
-export { runMock, startMockServer } from "./mock";
+export { runCi, runDoctor } from "./doctor";
+export { decodeUa, loadCrawlerDecoder, runMock, startMockServer } from "./mock";
+export { runExplain, runReport } from "./report";
 export { CLI_VERSION, helpText, versionText } from "./help";
 export type {
   CheckOptions,
+  CiOptions,
   CliIO,
+  DoctorOptions,
+  ExplainOptions,
   FrameworkId,
   InitFilePlan,
   InitOptions,
@@ -22,5 +27,6 @@ export type {
   MockServer,
   MockServerOptions,
   ProjectDetection,
+  ReportOptions,
   WorkerEntry,
 } from "./types";

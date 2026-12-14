@@ -106,6 +106,8 @@ export type ProbeInput = {
   ua?: string | null;
   path?: string | null;
   status?: number;
+  /** 请求方法（适配器从 Request/req 取；大小写不敏感，非 HTTP 方法会被丢弃）。 */
+  method?: string | null;
   ip?: string | null;
   /** 显式覆盖请求 Host（authority）；`null` 表示不带，缺省从 `host` 头或 URL 取。 */
   host?: string | null;
@@ -132,6 +134,8 @@ export type ProbePayload = {
   ua: string;
   path: string;
   status?: number;
+  /** 请求方法（大写）；看不到请求对象时省略。 */
+  method?: string;
   ip?: string;
   ref?: string;
   utm?: string;
@@ -324,6 +328,22 @@ const sanitizeIp = (raw: string | null | undefined): string | undefined => {
   const value = (raw ?? "").trim();
   if (!value || value.length > MAX_IP_LENGTH || /\s/.test(value)) return undefined;
   return value;
+};
+
+/** 服务端只接受固定方法集合（大写）：未知/空值不上报，避免整条事件 400。 */
+const HTTP_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+]);
+
+const sanitizeMethod = (raw: string | null | undefined): string | undefined => {
+  const value = (raw ?? "").trim().toUpperCase();
+  return HTTP_METHODS.has(value) ? value : undefined;
 };
 
 /**
@@ -841,6 +861,8 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
       const ip = sanitizeIp(input.ip) ?? sanitizeIp(firstHopIp(input.headers, trustProxy));
       if (ip) payload.ip = ip;
     }
+    const method = sanitizeMethod(input.method);
+    if (method !== undefined) payload.method = method;
     if (ref !== undefined) payload.ref = ref;
     if (utm !== undefined) payload.utm = utm;
     if (input.neg !== undefined) payload.neg = input.neg;
@@ -887,6 +909,7 @@ export const createAgentWatch = (config: AgentWatchConfig): AgentWatch => {
       ua: request.headers.get("user-agent"),
       path: pathOf(request),
       url: request.url,
+      method: request.method,
       status: options?.status,
       ...(options?.neg === undefined ? {} : { neg: options.neg }),
       ...(options?.dur === undefined ? {} : { dur: options.dur }),

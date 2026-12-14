@@ -1,5 +1,5 @@
 /**
- * 帮助文本是手写的元数据（只有三个命令，不值得引入帮助生成器）。
+ * 帮助文本是手写的元数据（八个命令，不值得引入帮助生成器）。
  * 约束与 Vercel/clig.dev 对齐：stdout、退出 0、不联网、不认证、不提示、不写文件；
  * 每个命令 1–3 个可运行例子；链接到网页文档。
  */
@@ -13,13 +13,17 @@ const DOCS_URL = "https://visdenda.com/docs/probe-cli";
 
 const ROOT_HELP = `agent-watch <command> [options]
 
-Install, verify and mock the Visdenda crawler probe.
+Install, verify and mock the Visdenda crawler probe, and read crawler reports.
 
 Commands:
-  init [dir]     Detect the framework, write the probe wiring, print the token step
-  check          Verify a site token against the collector
-  mock           Run a loopback collector and print the reports it receives
-  help [command] Show root help or one command's help
+  init [dir]        Detect the framework, write the probe wiring, print the token step
+  check             Verify a site token against the collector
+  doctor            Check project wiring, the token, the collector and probe delivery
+  ci                Non-interactive doctor for CI (--url, --token and --endpoint required)
+  mock              Run a loopback collector and print the reports it receives
+  report            Summarize AI crawler traffic for one site (read API key)
+  explain <path>    Explain one URL's crawler hits and demand rows (read API key)
+  help [command]    Show root help or one command's help
 
 Options:
   -h, --help     Show help (works at any depth)
@@ -27,10 +31,23 @@ Options:
       --json     Machine-readable output
       --verbose  Print detection evidence, the resolved endpoint/host, or raw mock payloads to stderr
 
+Read access:
+  report and explain read your account data, so they need a read API key
+  (VISDENDA_API_KEY or --api-key) and a site id (VISDENDA_SITE or --site).
+  The site token used by init/check/doctor/ci/mock is write-only and cannot read reports.
+
+Verification:
+  doctor --verify sends one GET to --url and then polls the collector's
+  GET /api/events for the event. Hosted collectors (https://visdenda.com) have no
+  read-back, so --verify needs a self-hosted collector; ci is the non-interactive
+  form for pipelines.
+
 Examples:
   npx @visdenda/agent-watch init
   npx @visdenda/agent-watch check --token vdc_...
+  npx @visdenda/agent-watch doctor --token vdc_...
   npx @visdenda/agent-watch mock --port 4319
+  npx @visdenda/agent-watch report --api-key sk_... --site <site-id>
 
 Run "agent-watch <command> --help" for command options.
 Docs: ${DOCS_URL}
@@ -45,9 +62,12 @@ Options:
       --framework <name>  Override detection: workers, next, astro, sveltekit, nuxt,
                           react-router, hono, express, fastify, koa, bun, deno, manual
       --cwd <dir>         Project directory (default: current directory)
+      --endpoint <url>    Point the generated wiring at a self-hosted collector
+                          (default: the hosted collector)
   -y, --yes               Write without asking; required when stdin is not a TTY
       --dry-run           Show the plan and generated files without writing
       --force             Overwrite an existing file that has no agent-watch markers
+      --verify            After writing, run the doctor checks (needs VISDENDA_TOKEN)
       --json              Print the plan as one JSON document (no prompts; --yes to write)
       --verbose           Print detection evidence to stderr
 
@@ -57,13 +77,87 @@ Behavior:
   - The token is never written to source. Worker projects get a secret command.
   - Generated helpers read VISDENDA_TOKEN from the environment; the placeholder is a fallback.
   - Your own Worker entry (wrangler "main") wins over framework middleware.
+  - --verify checks wiring, the token and the collector; it does not send a test request.
 
 Examples:
   npx @visdenda/agent-watch init
   npx @visdenda/agent-watch init --dry-run
   npx @visdenda/agent-watch init --framework next --yes
+  VISDENDA_TOKEN=vdc_... npx @visdenda/agent-watch init --verify
 
 Docs: ${DOCS_URL}#probe-cli-init
+`;
+
+const DOCTOR_HELP = `agent-watch doctor [options]
+
+Check that the project is wired, that the site token is accepted, and that the
+collector is reachable. With --verify, also send one GET to --url and poll the
+collector's GET /api/events until the event arrives.
+
+Options:
+      --cwd <dir>         Project directory (default: current directory)
+      --token <token>     Site token (default: VISDENDA_TOKEN)
+      --endpoint <url>    Collector origin (default: VISDENDA_ENDPOINT or https://visdenda.com)
+      --verify            Verify a real delivery (requires --url and a self-hosted collector)
+      --url <url>         Page to GET when --verify is set
+      --ua <ua>           User-Agent for the verification GET (default: GPTBot/1.1)
+      --timeout <ms>      Probe and delivery timeout, 50–30000
+                          (default: 2000 probe, 10000 delivery)
+      --json              Print one JSON document { "ok": true, "checks": [...] }
+      --verbose           Print the project root and endpoint to stderr (never the token)
+
+Exit codes:
+  0  every check passed
+  1  a check failed (wiring, token rejected, or delivery not observed)
+  2  usage error, missing token/url, or an invalid endpoint
+  3  the collector was unreachable
+
+Read-back:
+  Hosted collectors (https://visdenda.com) have no GET /api/events, so --verify
+  reports "unverifiable" and exits 1. Use a self-hosted collector with the
+  reference collector's /api/events endpoint to verify delivery.
+
+Examples:
+  VISDENDA_TOKEN=vdc_... npx @visdenda/agent-watch doctor
+  VISDENDA_TOKEN=vdc_... npx @visdenda/agent-watch doctor --verify --url https://example.com/
+  npx @visdenda/agent-watch doctor --token vdc_... --endpoint http://127.0.0.1:4319 --json
+
+Docs: ${DOCS_URL}#probe-cli-doctor
+`;
+
+const CI_HELP = `agent-watch ci --url <url> --token <token> --endpoint <url> [options]
+
+Non-interactive delivery check for CI: the same checks and exit codes as
+\`doctor --verify\`, with --verify always on. All three flags are required; the
+token and endpoint are not read from the environment, so a missing secret fails
+in the pipeline instead of silently falling back to the hosted collector.
+
+Options:
+      --url <url>         Page to GET (required)
+      --token <token>     Site token (required)
+      --endpoint <url>    Self-hosted collector origin (required)
+      --cwd <dir>         Project directory (default: current directory)
+      --ua <ua>           User-Agent for the verification GET (default: GPTBot/1.1)
+      --timeout <ms>      Probe and delivery timeout, 50–30000
+                          (default: 2000 probe, 10000 delivery)
+      --json              Print one JSON document { "ok": true, "checks": [...] }
+      --verbose           Print the project root and endpoint to stderr (never the token)
+
+Exit codes:
+  0  every check passed
+  1  a check failed (wiring, token rejected, or delivery not observed)
+  2  usage error, missing url/token/endpoint, or an invalid endpoint
+  3  the collector was unreachable
+
+Read-back:
+  ci needs a self-hosted collector with GET /api/events. The hosted collector has
+  no read-back, so a hosted --endpoint reports "unverifiable" and exits 1.
+
+Examples:
+  npx @visdenda/agent-watch ci --url https://example.com/ --token vdc_... --endpoint https://collector.example.com --json
+  npx @visdenda/agent-watch ci --url http://localhost:3000/ --token vdc_... --endpoint http://127.0.0.1:4319
+
+Docs: ${DOCS_URL}#probe-cli-ci
 `;
 
 const CHECK_HELP = `agent-watch check [options]
@@ -105,6 +199,7 @@ Options:
       --quiet             Do not print individual reports
       --json              NDJSON: {"type":"listening",...} then {"type":"event",...}
       --allow-remote      Allow a non-loopback bind (dev only; no authentication)
+      --explain           Decode crawler names (needs @visdenda/ai-crawler-directory)
       --verbose           Print the host, token mode and each raw payload to stderr
 
 Examples:
@@ -115,12 +210,76 @@ Examples:
 Docs: ${DOCS_URL}#probe-cli-mock
 `;
 
-export type HelpTopic = "init" | "check" | "mock" | "help";
+const REPORT_HELP = `agent-watch report [options]
+
+Summarize what AI crawlers hit on one site over the last 7, 28 or 30 days, using
+your account's read API. Requires a read API key and a site id: the site token
+used by init/check/mock is write-only and cannot read reports.
+
+Options:
+      --api-key <key>     Read API key (default: VISDENDA_API_KEY)
+      --site <id>         Site id from the dashboard URL (default: VISDENDA_SITE)
+      --days <7|28|30>    Window in days (default: 7)
+      --endpoint <url>    Collector origin (default: VISDENDA_ENDPOINT or https://visdenda.com)
+      --with-citations    Also fetch GEO citations for the same window (fail-soft; needs GEO read scope)
+      --with-referrals    Print AI referrals: referrer-observed vs claimed via utm_source
+      --json              Print one JSON document
+      --verbose           Print the resolved endpoint and site to stderr (never the key)
+
+Exit codes:
+  0  report printed
+  1  key rejected or site not found
+  2  usage error, missing key, or missing site
+  3  collector unreachable, timeout, or an unexpected server error
+
+Examples:
+  VISDENDA_API_KEY=sk_... VISDENDA_SITE=<site-id> npx @visdenda/agent-watch report
+  npx @visdenda/agent-watch report --site <site-id> --days 28
+  npx @visdenda/agent-watch report --json --with-citations
+  npx @visdenda/agent-watch report --json --with-referrals
+
+Docs: ${DOCS_URL}#probe-cli-report
+`;
+
+const EXPLAIN_HELP = `agent-watch explain <path> [options]
+
+Explain one URL: what AI crawlers did on it and which demand rows mention it.
+The path is required and must be the first positional argument; demand rows are
+filtered to that path. A path with no matching demand row still exits 0 (no
+signal is a valid result). Requires a read API key and a site id (see report).
+
+Options:
+      --api-key <key>     Read API key (default: VISDENDA_API_KEY)
+      --site <id>         Site id from the dashboard URL (default: VISDENDA_SITE)
+      --days <7|28|30>    Window in days (default: 7)
+      --endpoint <url>    Collector origin (default: VISDENDA_ENDPOINT or https://visdenda.com)
+      --with-citations    Also check GEO citations for this path (fail-soft)
+      --json              Print one JSON document
+      --verbose           Print the resolved endpoint and site to stderr (never the key)
+
+Exit codes:
+  0  explanation printed (including "no demand match")
+  1  key rejected or site not found
+  2  usage error, missing path, missing key, or missing site
+  3  collector unreachable, timeout, or an unexpected server error
+
+Examples:
+  npx @visdenda/agent-watch explain /docs/missing --site <site-id>
+  npx @visdenda/agent-watch explain /pricing --days 28 --json --with-citations
+
+Docs: ${DOCS_URL}#probe-cli-explain
+`;
+
+export type HelpTopic = "init" | "check" | "doctor" | "ci" | "mock" | "report" | "explain" | "help";
 
 export const helpText = (topic: HelpTopic = "help"): string => {
   if (topic === "init") return INIT_HELP;
   if (topic === "check") return CHECK_HELP;
+  if (topic === "doctor") return DOCTOR_HELP;
+  if (topic === "ci") return CI_HELP;
   if (topic === "mock") return MOCK_HELP;
+  if (topic === "report") return REPORT_HELP;
+  if (topic === "explain") return EXPLAIN_HELP;
   return ROOT_HELP;
 };
 

@@ -4,6 +4,7 @@ import { nowMs } from "../timing";
 /** 可选属性带 `| undefined`：exactOptionalPropertyTypes 的消费方才能直接传框架对象。 */
 type ExpressRequest = {
   headers: Record<string, string | string[] | undefined>;
+  method?: string | undefined;
   originalUrl?: string | undefined;
   url?: string | undefined;
 };
@@ -46,6 +47,7 @@ export const nodeMiddleware = (config: AgentWatchConfig) => {
         ua: headers["user-agent"] ?? null,
         path: pathOf(url ?? undefined),
         url,
+        method: request.method ?? null,
         status: response.statusCode,
         dur: Math.round(nowMs() - started),
         headers,

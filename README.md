@@ -11,6 +11,7 @@ Zero-dependency helpers that make a site readable by AI agents:
 - Wire protocol: [PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md)
 - Migrating from 0.2–0.4: [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md)
 - Adapter matrix (Express, Fastify, Hono, Next 15/16, Workers, Bun, Deno): [examples/agent-watch-adapters](https://github.com/Visdenda/agent-watch/tree/main/examples/agent-watch-adapters)
+- Reference self-hosted collector: [examples/agent-watch-self-hosted-collector](https://github.com/Visdenda/agent-watch/tree/main/examples/agent-watch-self-hosted-collector)
 
 ```bash
 npm install @visdenda/agent-watch
@@ -45,24 +46,54 @@ The package ships a Node 18+ command, `agent-watch`. It is a separate `bin` entr
 ```bash
 npx @visdenda/agent-watch init
 npx @visdenda/agent-watch check --token vdc_...
+npx @visdenda/agent-watch doctor
+npx @visdenda/agent-watch ci --url https://preview.example.com/ --token vdc_... --endpoint https://collector.example.com
 npx @visdenda/agent-watch mock
+npx @visdenda/agent-watch report --days 7 --with-citations
+npx @visdenda/agent-watch report --with-referrals
+npx @visdenda/agent-watch explain /offline-fallback
 ```
 
 - `init` detects the framework (Workers, Next, Astro, SvelteKit, Nuxt, React Router, Hono,
   Express, Fastify, Koa, Bun, Deno), writes only new files or `// agent-watch:start` marker
   blocks, never writes the token to source, and prints the secret step that remains.
-  `--dry-run` shows the plan, `--yes` skips confirmation, `--force` overwrites a file without
-  markers, and `--framework` overrides detection.
-- `check` verifies a site token (`VISDENDA_TOKEN` by default). Exit codes: `0` valid, `1` invalid
-  or unverified site, `2` usage error, `3` collector unreachable; `--json` is machine-readable.
+  `--endpoint <url>` points the generated wiring at a self-hosted collector, `--verify` runs the
+  doctor checks after writing, `--dry-run` shows the plan, `--yes` skips confirmation, `--force`
+  overwrites a file without markers, and `--framework` overrides detection.
+- `check` verifies a site token (`VISDENDA_TOKEN` by default). `--endpoint <url>` (or
+  `VISDENDA_ENDPOINT`) targets a self-hosted collector. Exit codes: `0` valid, `1` invalid or
+  unverified site, `2` usage error, `3` collector unreachable; `--json` is machine-readable.
+- `doctor` checks the project wiring, the token, the collector and (with `--verify --url <page>`)
+  one real delivery. The delivery check sends one GET with `--ua` (default `GPTBot/1.1`), then polls
+  the collector's `GET /api/events`; hosted collectors have no read-back, so `--verify` needs a
+  self-hosted collector. Exit codes match `check`, with `1` also covering a failed wiring or
+  delivery check.
+- `ci` is the non-interactive `doctor --verify`: `--url`, `--token` and `--endpoint` are required,
+  and the exit code is the CI result. Use it against a preview deployment plus the reference
+  collector (or any collector exposing `GET /api/events`).
 - `mock` runs an in-memory collector on loopback (`127.0.0.1:4319` by default) for local
-  `wrangler dev` / `astro dev` verification; `--once` exits after the first report.
+  `wrangler dev` / `astro dev` verification; `--once` exits after the first report, and `--explain`
+  decodes user-agent names through `@visdenda/ai-crawler-directory` `>= 0.4.0` (optional; the core
+  package stays zero-dependency).
+- `report` reads the AI traffic summary over the read API. It needs a read API key
+  (`VISDENDA_API_KEY` or `--api-key`, issued as `sk_...`) and a site id (`VISDENDA_SITE` or
+  `--site`); `--days` accepts `7`, `28` or `30` (default `7`). Output is Markdown by default, one
+  JSON document with `--json`. `--with-citations` adds the same-window GEO citation join; a GEO
+  read failure is reported as a note and never fails the traffic report. `--with-referrals` prints
+  the traffic response's AI referral block: `referrer`-observed clicks as the headline, UTM-only
+  clicks separately as a self-declared signal, and pre-provenance rows as historical.
+- `explain <path>` filters the same read to one URL: crawler hits plus the demand rows that mention
+  that path. It takes the same key, site, window and output options, including `--with-citations`;
+  a path with no matching demand row is a valid answer and exits `0`.
+
+The site token used by `init`/`check`/`doctor`/`ci`/`mock` is write-only and cannot read reports; see
+[Reading the data](#reading-the-data).
 
 Full guide: https://visdenda.com/docs/probe-cli
 
 ### Version, protocol and runtime
 
-Package version and protocol version are independent: 0.5.x is package version 0.5 but speaks
+Package version and protocol version are independent: 0.9.x is package version 0.9 but speaks
 protocol `v: 2`, and the collector keeps accepting protocol 1. The wire contract is
 [PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md); the API
 renames are in [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
@@ -75,6 +106,8 @@ renames are in [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/
 | 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth`                                                                     |
 | 0.6.x        | 2 (`v: 2`)           | same                                            | `wrapFetch` token resolver + fail-open, `checkProbe`/`verifyProbe`, `excludePrefixes`/`sample`, `dryRun`, `privacy: "ai-only"`, `FetchHandler<Env, Ctx>` |
 | 0.7.x        | 2 (`v: 2`)           | same                                            | Adds the `agent-watch` CLI (`init`/`check`/`mock`); library API and wire format unchanged                                                                |
+| 0.8.x        | 2 (`v: 2`)           | same                                            | Adds `report`/`explain` reads (read API key + site id), `init --endpoint`/`check --endpoint`, `mock --explain`; reference self-hosted collector          |
+| 0.9.x        | 2 (`v: 2`)           | same                                            | Adds `doctor`/`ci`, `init --verify`, `report --with-citations`/`--with-referrals`; probe `method` is an add-only optional field                          |
 
 A payload without `v` is not downgraded: the protocol is the field set, and every field 0.4.x added
 is optional, so a collector that keys on `v` and one that keys on fields both accept 0.4.x.
@@ -148,6 +181,8 @@ telemetry of its own: it sends the fields below, for the request being reported,
 - `path` — the request pathname. The fetch, Node, Hono and Next adapters strip the query string;
   a manual `watch.probe({ path })` sends the string you pass (trimmed and capped at 512 characters).
 - `status` — the response status, when the adapter knows it.
+- `method` — the HTTP request method (`GET`, `HEAD`, `POST`, …), when the adapter can see the
+  request. It is optional and add-only; old collectors ignore it.
 - `ip` — the first-hop client IP while `sendIp` is true (the default). `cf-connecting-ip` is
   always trusted; `x-forwarded-for`, `x-real-ip`, `true-client-ip` and `fly-client-ip` are read
   only with `trustProxy: true`.
@@ -182,6 +217,98 @@ vendor-published IP-range files — and the hosted collector does not store the 
 The token is a write-only ingest credential, not a read credential: anyone who has it can add
 hits to your dashboard and consume your cap, but cannot read your data. Do not publish it; keep
 it in a secret store. Revoke or rotate it to stop writes.
+
+### Self-hosting the collector
+
+`endpoint` is the collector origin; it defaults to `https://visdenda.com`. Point it at your own
+collector and the payloads never leave your infrastructure:
+
+```ts
+const watch = createAgentWatch({
+  token: "vdc_your_token",
+  endpoint: "https://collector.example.com",
+});
+```
+
+The SDK appends `/v1/probe`, `/v1/probe/batch` and `/v1/probe/check` to that origin, so pass the
+collector root, not a full probe path. The CLI uses the same switch: `init --endpoint <url>` writes
+the origin into the generated wiring instead of the default, and `check --endpoint <url>` (or
+`VISDENDA_ENDPOINT`) verifies a token against that collector.
+
+A reference collector lives in
+[`examples/agent-watch-self-hosted-collector`](https://github.com/Visdenda/agent-watch/tree/main/examples/agent-watch-self-hosted-collector).
+It is Node 18+, accepts the three `POST /v1/probe*` paths from
+[PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md), appends each accepted
+event as one JSON line (JSONL), and serves an HTML detail table for browsing. It is a development
+reference, not production verification: it does no IP-range, reverse-DNS or Web Bot Auth checks, so
+a matching user agent is a claim. `@visdenda/ai-crawler-directory` supplies the agent names and
+falls back to the raw UA when it is not installed.
+
+The reference collector also exposes `GET /api/events` (normalized JSON rows). `doctor --verify
+--url <preview>` and `ci` use it: they send one GET with a known user agent, then poll that endpoint
+until the event appears. The hosted collector deliberately has no read-back, so there `check` can
+prove the token but delivery cannot be observed from the CLI.
+
+The minimal read model keeps one record per event with `site`, `ua`, `path`, `status`, `ip`, `ref`,
+`neg` and `receivedAt`, then aggregates by day, agent, path and status. The reference collector
+stores a normalized subset (`receivedAt`, `day`, `site`, `ua`, `agent`, `category`, `path`, `status`,
+`neg`) and derives that grouping in memory. The collector still decides what to do with `site`; the
+token is the wire identity, not an authentication scheme you inherit.
+
+The hosted collector adds what makes an event trustworthy and long-lived:
+
+- **Identity verification** — vendor-published IP ranges, forward-confirmed reverse DNS and Web Bot
+  Auth signatures, so `verified` / `unverified` / `not-checked` are decided server-side and new
+  crawlers and ranges need no client upgrade.
+- **Retention, budgets and rotation** — the daily event/path caps, 30-day rotation grace and storage
+  you do not run.
+- **Alerts and cross-source joins** — crawler alerts and joins with Search Console, GA4, competitor
+  pages and audits in the same console. A self-hosted collector stores probe events only.
+
+If the collector shares an origin with the app, the probe's built-in `/v1/probe*` exclusion keeps it
+from reporting its own ingest requests. A collector mounted under a different prefix still has to be
+excluded in the caller with `excludePrefixes`.
+
+### Reading the data
+
+The site token (`vdc_...`) is **write-only**. It can add hits for one site, consume that site's cap
+and be revoked or rotated, but it cannot read anything back; `POST /v1/probe/check` only answers
+whether the token is valid. Reading the AI traffic summary needs two other values:
+
+- a **read API key** — create one under **Settings → Agents → Access → Tokens → Create token**
+  with a read-only scope; the key is issued as `sk_...`, and `report`/`explain` take it from
+  `VISDENDA_API_KEY` or `--api-key`;
+- a **site id** — `VISDENDA_SITE` or `--site`, the id segment in
+  `/v1/seo/me/sites/:id/traffic`, not the domain.
+
+```bash
+VISDENDA_API_KEY=sk_... VISDENDA_SITE=... npx @visdenda/agent-watch report --days 7
+npx @visdenda/agent-watch explain /offline-fallback
+```
+
+`report` reads the hosted AI traffic summary over the hosted read API: AI answer requests, demand
+signals (with GSC impressions and clicks when cached), crawler hits by agent, and robots violations.
+`--days` accepts `7`, `28` or `30` (default `7`); output is Markdown by default and one JSON document
+with `--json`.
+`explain <path>` applies the same read to one URL and filters the demand signals to that path; no
+matching row is a valid answer (exit `0`), not an error. `--endpoint` (or `VISDENDA_ENDPOINT`) moves
+both commands to another read API.
+
+`--with-citations` adds a same-window GEO citation join to either command: the top-paths table gains
+a `Citations` column, demand rows show `cited N`, and `explain` says whether the path was cited or
+is simply outside the top cited pages. The join is fail-soft — a missing key scope, a 404 or a
+network error becomes a note and the traffic report still succeeds. Citation counts are sampled
+answers, not rankings or a visibility score.
+
+`--with-referrals` prints the same-window AI referral block. The headline is `referrer`-observed:
+requests whose `Referer` host is a known AI host. Clicks that only carry `utm_source` are shown as
+**claimed** — a self-declared signal, not verified attribution. Rows written before the backend
+started recording the evidence level are reported separately as pre-provenance and never added to
+the headline. The flag needs no extra request; the block is already in the traffic response.
+
+The SDK and CLI ship no read client for a self-hosted store: the reference collector writes JSONL
+and an HTML table, and a self-hosted deployment has to expose its own read endpoint before
+`report`/`explain` can point at it. Neither read path is part of the probe wire contract.
 
 ### The crawler list is data, not part of this package
 
@@ -224,6 +351,22 @@ probe goes on the server that renders their HTML — Fresh for Preact SSR, Expre
 for an htmx or Alpine page. Svelte 5 components are the same story; SvelteKit supplies the hook. A
 fully static site has no server hook at all: crawler hits need an edge observer (a pass-through
 Worker on every route).
+
+### Status and demand signals
+
+Demand signals come from requests for pages the site does not serve, so the response status is what
+separates them from ordinary crawler traffic. The fetch (`wrapFetch`), Hono (`contextMiddleware`) and
+Node (`nodeMiddleware`) adapters report after the response exists, so they carry the real `status`
+and feed demand signals directly.
+
+Request-only middleware cannot. Next.js middleware, Nuxt's `defineEventHandler` in
+`server/middleware/` and TanStack Start's request middleware run before a response exists, so those
+hits report without a status and count as crawler traffic, not as demand. To keep demand signals on
+Next, wrap the route handler (or your `app.fetch`) with `wrapFetch` from `/workers` instead of
+relying on middleware, or report again from the route handler once the status is known
+(`watch.probe({ ua, path, status })`). The same rule applies to any hook that only sees the request:
+the route handler, the Worker entry or an after-response hook is the place that knows how the
+request ended.
 
 ### Edge observer for cached and edge-served hits
 
