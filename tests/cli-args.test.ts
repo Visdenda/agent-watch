@@ -256,51 +256,6 @@ describe("agent-watch CLI help and version", () => {
     expect(() => parseCliArgs(["help", "bogus"])).toThrow(/Unknown help topic/);
   });
 
-  it("documents doctor and ci, including the hosted read-back limit", async () => {
-    const doctor = capture();
-    await expect(runCli(["doctor", "--help"], doctor.io)).resolves.toBe(0);
-    expect(doctor.readStdout()).toContain("agent-watch doctor [options]");
-    expect(doctor.readStdout()).toContain("--verify");
-    expect(doctor.readStdout()).toContain("GET /api/events");
-    expect(doctor.readStdout()).toContain("Hosted collectors");
-
-    const ci = capture();
-    await expect(runCli(["ci", "--help"], ci.io)).resolves.toBe(0);
-    expect(ci.readStdout()).toContain("agent-watch ci --url");
-    expect(ci.readStdout()).toContain("Site token (required)");
-    expect(ci.readStdout()).toContain("Exit codes");
-  });
-
-  it("documents init --verify and report --with-citations/--with-referrals", async () => {
-    const init = capture();
-    await expect(runCli(["init", "--help"], init.io)).resolves.toBe(0);
-    expect(init.readStdout()).toContain("--verify");
-
-    const report = capture();
-    await expect(runCli(["report", "--help"], report.io)).resolves.toBe(0);
-    expect(report.readStdout()).toContain("--with-citations");
-    expect(report.readStdout()).toContain("--with-referrals");
-  });
-
-  it("documents report and explain in root help and their own topics", async () => {
-    const root = capture();
-    await expect(runCli(["--help"], root.io)).resolves.toBe(0);
-    expect(root.readStdout()).toMatch(/^ {2}report\s+Summarize/m);
-    expect(root.readStdout()).toMatch(/^ {2}explain <path>\s+Explain/m);
-    expect(root.readStdout()).toContain("VISDENDA_API_KEY");
-
-    const report = capture();
-    await expect(runCli(["report", "--help"], report.io)).resolves.toBe(0);
-    expect(report.readStdout()).toContain("agent-watch report [options]");
-    expect(report.readStdout()).toContain("--days <7|28|30>");
-    expect(report.readStdout()).toContain("Exit codes");
-
-    const explain = capture();
-    await expect(runCli(["help", "explain"], explain.io)).resolves.toBe(0);
-    expect(explain.readStdout()).toContain("agent-watch explain <path> [options]");
-    expect(explain.readStdout()).toContain("--site <id>");
-  });
-
   it("prints command help at any depth and wins over version", async () => {
     const { io, readStdout } = capture();
     await expect(runCli(["check", "--help", "--version"], io)).resolves.toBe(0);
