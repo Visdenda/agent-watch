@@ -18,7 +18,7 @@
  * - Workers bundle：同一份 tarball 以 `platform: "browser"` 打包并真正 import 一次，
  *   任何 Node 内置模块或 Node 专属全局都会在这一步失败。
  * - CLI：暂存目录里的 `dist/cli.mjs --help` / `--version` 可执行且版本与清单一致；
- *   tarball 体积不超过 76 KB 硬上限（0.9 起为 doctor/ci 与 citations 抬高的预算）。
+ *   tarball 体积不超过 88 KB 硬上限（0.10 起为 detect/ProjectProfile 扫描抬高的预算）。
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -161,13 +161,13 @@ const tarballName = readdirSync(packDir).find((file) => file.endsWith(".tgz"));
 if (!tarballName) throw new Error("npm pack produced no tarball");
 const tarball = join(packDir, tarballName);
 
-const TARBALL_LIMIT_BYTES = 76 * 1024;
+const TARBALL_LIMIT_BYTES = 88 * 1024;
 const tarballBytes = statSync(tarball).size;
 const tarballKb = (tarballBytes / 1024).toFixed(1);
-console.log(`[agent-watch] tarball: ${tarballKb} KB (cap 76.0 KB)`);
+console.log(`[agent-watch] tarball: ${tarballKb} KB (cap 88.0 KB)`);
 if (tarballBytes > TARBALL_LIMIT_BYTES) {
   throw new Error(
-    `tarball is ${tarballKb} KB, over the 76.0 KB hard cap — trim dist or shipped docs before publishing`,
+    `tarball is ${tarballKb} KB, over the 88.0 KB hard cap — trim dist or shipped docs before publishing`,
   );
 }
 

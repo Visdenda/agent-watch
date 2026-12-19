@@ -13,3 +13,11 @@
  * 非 JS 栈（PHP / Python / Go / Ruby / Java）直接走 `POST /v1/probe`，不需要本包。
  */
 export * from "./probe";
+export type {
+  ProjectAgentWatch,
+  ProjectConfidence,
+  ProjectContentConventions,
+  ProjectFramework,
+  ProjectPackageManager,
+  ProjectProfile,
+} from "./project-profile";

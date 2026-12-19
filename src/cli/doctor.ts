@@ -14,7 +14,8 @@
 import { resolve } from "node:path";
 
 import { checkProbe } from "../probe";
-import { buildInitPlan, detectProject } from "./init";
+import { buildInitPlan } from "./init";
+import { detectProject } from "./profile";
 import type {
   CiOptions,
   CliIO,

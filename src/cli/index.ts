@@ -6,16 +6,33 @@
  */
 export { parseCliArgs, UsageError, type CliCommand, type ParsedCli } from "./args";
 export { runCli } from "./run";
-export { buildInitPlan, detectProject, runInit } from "./init";
+export { buildInitPlan, runInit } from "./init";
+export {
+  analyzeProject,
+  detectProject,
+  detectProjectProfile,
+  type AnalyzeProjectOptions,
+  type ProjectAnalysis,
+} from "./profile";
+export { runDetect } from "./detect";
 export { runCheck } from "./check";
 export { runCi, runDoctor } from "./doctor";
 export { decodeUa, loadCrawlerDecoder, runMock, startMockServer } from "./mock";
 export { runExplain, runReport } from "./report";
 export { CLI_VERSION, helpText, versionText } from "./help";
 export type {
+  ProjectAgentWatch,
+  ProjectConfidence,
+  ProjectContentConventions,
+  ProjectFramework,
+  ProjectPackageManager,
+  ProjectProfile,
+} from "../project-profile";
+export type {
   CheckOptions,
   CiOptions,
   CliIO,
+  DetectOptions,
   DoctorOptions,
   ExplainOptions,
   FrameworkId,
@@ -26,6 +43,7 @@ export type {
   MockOptions,
   MockServer,
   MockServerOptions,
+  PackageManager,
   ProjectDetection,
   ReportOptions,
   WorkerEntry,

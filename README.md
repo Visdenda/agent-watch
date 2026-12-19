@@ -45,6 +45,7 @@ The package ships a Node 18+ command, `agent-watch`. It is a separate `bin` entr
 
 ```bash
 npx @visdenda/agent-watch init
+npx @visdenda/agent-watch detect --json
 npx @visdenda/agent-watch check --token vdc_...
 npx @visdenda/agent-watch doctor
 npx @visdenda/agent-watch ci --url https://preview.example.com/ --token vdc_... --endpoint https://collector.example.com
@@ -55,11 +56,18 @@ npx @visdenda/agent-watch explain /offline-fallback
 ```
 
 - `init` detects the framework (Workers, Next, Astro, SvelteKit, Nuxt, React Router, Hono,
-  Express, Fastify, Koa, Bun, Deno), writes only new files or `// agent-watch:start` marker
+  Express, Fastify, Koa, Bun, Deno, Vite), writes only new files or `// agent-watch:start` marker
   blocks, never writes the token to source, and prints the secret step that remains.
   `--endpoint <url>` points the generated wiring at a self-hosted collector, `--verify` runs the
   doctor checks after writing, `--dry-run` shows the plan, `--yes` skips confirmation, `--force`
   overwrites a file without markers, and `--framework` overrides detection.
+- `detect [dir] [--json]` is the read-only half of `init`: it shares the same framework detection
+  rules and prints the canonical `ProjectProfile` consumed by the console / GitHub repository
+  analyzer. No files are written and no network requests are made. `--framework <name>` overrides
+  detection like `init`; an invalid directory exits `2` with a single-line error. The bounded scan
+  reads `package.json`, config files and common content directories (ignoring `node_modules`,
+  `.git`, `dist`, `build` and similar build output) up to fixed file/directory/byte limits. See
+  **Project detection (`detect --json`)** below for the output shape.
 - `check` verifies a site token (`VISDENDA_TOKEN` by default). `--endpoint <url>` (or
   `VISDENDA_ENDPOINT`) targets a self-hosted collector. Exit codes: `0` valid, `1` invalid or
   unverified site, `2` usage error, `3` collector unreachable; `--json` is machine-readable.
@@ -94,23 +102,96 @@ The site token used by `init`/`check`/`doctor`/`ci`/`mock` is write-only and can
 
 Full guide: https://visdenda.com/docs/probe-cli
 
+### Project detection (`detect --json`)
+
+`agent-watch detect [dir] --json` prints one JSON document matching `ProjectProfile` (the same
+shape as `projectProfileSchema` in the Visdenda contracts, so the console and the backend GitHub
+repository analyzer can consume CLI output directly):
+
+```json
+{
+  "framework": "next",
+  "frameworkVersion": "16.0.0",
+  "router": "app-router",
+  "entry": "proxy.ts",
+  "packageManager": "pnpm",
+  "agentWatch": {
+    "installed": true,
+    "version": "^0.11.0",
+    "probePath": "proxy.ts",
+    "markdownNegotiation": false
+  },
+  "markdownNegotiation": false,
+  "contentConventions": {
+    "contentRoot": "app/blog",
+    "routePattern": "/blog/:slug",
+    "fileExtensions": [".mdx"],
+    "frontmatterFields": ["title", "description", "date", "image"],
+    "usesDataArray": false,
+    "imagePathPattern": "/images/blog/:filename"
+  },
+  "confidence": "high",
+  "reasons": [
+    "pnpm-lock.yaml",
+    "dependency next@16.0.0",
+    "content root app/blog (1 markdown file)",
+    "content extensions .mdx",
+    "frontmatter fields title, description, date, image",
+    "route pattern /blog/:slug",
+    "image path pattern /images/blog/:filename",
+    "dependency @visdenda/agent-watch@^0.11.0",
+    "probe wiring in proxy.ts"
+  ],
+  "detectedAt": "2026-12-18T00:00:00.000Z"
+}
+```
+
+- `framework` is one of `workers`, `next`, `astro`, `sveltekit`, `nuxt`, `react-router`, `hono`,
+  `express`, `fastify`, `koa`, `bun`, `deno`, `vite` or `manual`; `frameworkVersion` is the
+  declared dependency version (or `null`). `router` is `app-router` / `pages-router` / `file-based`
+  / `framework-mode` / `data-mode` / `declarative-mode` when the framework has one, else `null`.
+- `entry` is the detected request entry or framework hook file relative to the project root
+  (`wrangler` `main`, Next `proxy.ts`/`middleware.ts`, Astro `src/middleware.ts`, SvelteKit
+  `src/hooks.server.ts`, React Router `app/root.tsx`, Node `package.json#main` or common
+  `src/index.ts`/`src/server.ts` candidates), else `null`.
+- `packageManager` is `npm` / `pnpm` / `yarn` / `bun` / `deno` / `unknown`. `unknown` means no
+  `packageManager` field or lockfile was found; `init` still falls back to `npm` for its install
+  command.
+- `agentWatch.installed` is true only when `@visdenda/agent-watch` appears in `package.json`
+  `dependencies` or `devDependencies` **and** a probe/Markdown wiring is detected in source
+  (a lockfile mention alone does not count, and a dependency with no wiring reports `false` so
+  the console generates the wiring PR). `probePath` is the first source file importing the probe,
+  `markdownNegotiation` reports `@visdenda/agent-watch/markdown` wiring (also mirrored at the top
+  level). `version` is the declared dependency range when present.
+- `contentConventions` comes from a bounded, read-only scan of common content roots (`content/`,
+  `src/content/`, `posts/`, `blog/`, `app/blog/`, `pages/blog/`, and `data/` peers): Markdown/MDX
+  extensions, frontmatter keys, route pattern, image directory pattern and data-array content
+  (`export const posts = [...]`, `articles`, …). `usesDataArray` and `fileExtensions` are empty /
+  `false` when no matching content is found.
+- `confidence` is `high` for a framework dependency/config match, `medium` when `--framework`
+  overrides detection, and `low` for `manual` (unknown project). `reasons` lists the deterministic
+  evidence (capped at 20 entries), and `detectedAt` is an ISO timestamp. Human output (without
+  `--json`) summarizes the same fields.
+
 ### Version, protocol and runtime
 
-Package version and protocol version are independent: 0.9.x is package version 0.9 but speaks
-protocol `v: 2`, and the collector keeps accepting protocol 1. The wire contract is
+Package version and protocol version are independent: 0.11.x is package version 0.11 while
+speaking protocol `v: 2`, and the collector keeps accepting protocol 1. The wire contract is
 [PROTOCOL.md](https://github.com/Visdenda/agent-watch/blob/main/PROTOCOL.md); the API
 renames are in [MIGRATION.md](https://github.com/Visdenda/agent-watch/blob/main/MIGRATION.md).
 
-| Package line | Protocol on the wire | Runtimes                                        | Notes                                                                                                                                                    |
-| ------------ | -------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0.2.x        | 1                    | Node (`engines >=18`), Workers, Bun, Deno, edge | `initVisdenda({ site })`; five-field payload                                                                                                             |
-| 0.3.x        | 1                    | same                                            | `wrapFetch` becomes the primary name; `wrapWorkerFetch` is a deprecated alias                                                                            |
-| 0.4.x        | 2 field set, no `v`  | same                                            | Adds `ref/utm/neg/dur/country/colo` and `x-agent-watch`                                                                                                  |
-| 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth`                                                                     |
-| 0.6.x        | 2 (`v: 2`)           | same                                            | `wrapFetch` token resolver + fail-open, `checkProbe`/`verifyProbe`, `excludePrefixes`/`sample`, `dryRun`, `privacy: "ai-only"`, `FetchHandler<Env, Ctx>` |
-| 0.7.x        | 2 (`v: 2`)           | same                                            | Adds the `agent-watch` CLI (`init`/`check`/`mock`); library API and wire format unchanged                                                                |
-| 0.8.x        | 2 (`v: 2`)           | same                                            | Adds `report`/`explain` reads (read API key + site id), `init --endpoint`/`check --endpoint`, `mock --explain`; reference self-hosted collector          |
-| 0.9.x        | 2 (`v: 2`)           | same                                            | Adds `doctor`/`ci`, `init --verify`, `report --with-citations`/`--with-referrals`; probe `method` is an add-only optional field                          |
+| Package line | Protocol on the wire | Runtimes                                        | Notes                                                                                                                                                                  |
+| ------------ | -------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.2.x        | 1                    | Node (`engines >=18`), Workers, Bun, Deno, edge | `initVisdenda({ site })`; five-field payload                                                                                                                           |
+| 0.3.x        | 1                    | same                                            | `wrapFetch` becomes the primary name; `wrapWorkerFetch` is a deprecated alias                                                                                          |
+| 0.4.x        | 2 field set, no `v`  | same                                            | Adds `ref/utm/neg/dur/country/colo` and `x-agent-watch`                                                                                                                |
+| 0.5.x        | 2 (`v: 2`)           | same                                            | `createAgentWatch({ token })`, request-shape entries; 0.5.4 adds `host`/`webBotAuth`                                                                                   |
+| 0.6.x        | 2 (`v: 2`)           | same                                            | `wrapFetch` token resolver + fail-open, `checkProbe`/`verifyProbe`, `excludePrefixes`/`sample`, `dryRun`, `privacy: "ai-only"`, `FetchHandler<Env, Ctx>`               |
+| 0.7.x        | 2 (`v: 2`)           | same                                            | Adds the `agent-watch` CLI (`init`/`check`/`mock`); library API and wire format unchanged                                                                              |
+| 0.8.x        | 2 (`v: 2`)           | same                                            | Adds `report`/`explain` reads (read API key + site id), `init --endpoint`/`check --endpoint`, `mock --explain`; reference self-hosted collector                        |
+| 0.9.x        | 2 (`v: 2`)           | same                                            | Adds `doctor`/`ci`, `init --verify`, `report --with-citations`/`--with-referrals`; probe `method` is an add-only optional field                                        |
+| 0.10.x       | 2 (`v: 2`)           | same                                            | Adds read-only `detect` CLI command returning the canonical `ProjectProfile` (shared `init` detector); wire format unchanged                                           |
+| 0.11.x       | 2 (`v: 2`)           | same                                            | Dynamic route params normalized to `:slug`; `agentWatch.installed` requires actual wiring (package-only reports false); wiring dependency range tracks package version |
 
 A payload without `v` is not downgraded: the protocol is the field set, and every field 0.4.x added
 is optional, so a collector that keys on `v` and one that keys on fields both accept 0.4.x.

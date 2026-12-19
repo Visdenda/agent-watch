@@ -4,20 +4,11 @@
  * 文件，否则 Node 内置模块会进 Workers bundle。
  */
 
-export type FrameworkId =
-  | "workers"
-  | "next"
-  | "astro"
-  | "sveltekit"
-  | "nuxt"
-  | "react-router"
-  | "hono"
-  | "express"
-  | "fastify"
-  | "koa"
-  | "bun"
-  | "deno"
-  | "manual";
+import type { ProjectFramework, ProjectPackageManager } from "../project-profile";
+
+export type FrameworkId = ProjectFramework;
+
+export type PackageManager = Exclude<ProjectPackageManager, "unknown">;
 
 /** 用户自己的 Worker 入口（wrangler `main` 指向的源文件），不是 adapter 生成物。 */
 export type WorkerEntry = {
@@ -34,11 +25,19 @@ export type ProjectDetection = {
   framework: FrameworkId;
   label: string;
   version: string | null;
-  packageManager: "npm" | "pnpm" | "yarn" | "bun" | "deno";
+  packageManager: PackageManager;
   /** 检测依据（给 --verbose / 故障排查用，不是承诺）。 */
   reasons: string[];
   /** 检测到用户自有的 Worker 入口时存在：它包住了整个应用，优先在入口上报。 */
   workerEntry?: WorkerEntry | null;
+};
+
+/** `detect` 是只读命令：输出统一 ProjectProfile，不写盘、不联网。 */
+export type DetectOptions = {
+  cwd: string;
+  framework?: FrameworkId;
+  json: boolean;
+  verbose: boolean;
 };
 
 export type InitFileAction = "create" | "update" | "unchanged" | "manual";

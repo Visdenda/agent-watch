@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import type {
   CheckOptions,
   CiOptions,
+  DetectOptions,
   DoctorOptions,
   ExplainOptions,
   FrameworkId,
@@ -21,6 +22,7 @@ export class UsageError extends Error {
 
 export type CliCommand =
   | "init"
+  | "detect"
   | "check"
   | "doctor"
   | "ci"
@@ -40,6 +42,7 @@ export type ParsedCli = {
   ci: CiOptions;
   mock: MockOptions;
   init: InitOptions;
+  detect: DetectOptions;
   report: ReportOptions;
   explain: ExplainOptions;
 };
@@ -57,6 +60,7 @@ const FRAMEWORKS: ReadonlyArray<FrameworkId> = [
   "koa",
   "bun",
   "deno",
+  "vite",
   "manual",
 ];
 
@@ -72,6 +76,7 @@ const COMMAND_OPTIONS: Record<Exclude<CliCommand, "help">, ReadonlySet<string>> 
     "endpoint",
     "verify",
   ]),
+  detect: new Set([...GLOBAL_OPTIONS, "cwd", "framework"]),
   check: new Set([...GLOBAL_OPTIONS, "token", "endpoint", "timeout"]),
   doctor: new Set([
     ...GLOBAL_OPTIONS,
@@ -205,7 +210,16 @@ const uaOf = (raw: string | undefined): string | undefined => {
   return ua;
 };
 
-const HELP_TOPICS = ["init", "check", "doctor", "ci", "mock", "report", "explain"] as const;
+const HELP_TOPICS = [
+  "init",
+  "detect",
+  "check",
+  "doctor",
+  "ci",
+  "mock",
+  "report",
+  "explain",
+] as const;
 type CommandTopic = (typeof HELP_TOPICS)[number];
 
 const isCommandTopic = (value: string | undefined): value is CommandTopic =>
@@ -249,6 +263,11 @@ const blank = (): Omit<ParsedCli, "command" | "help" | "version" | "json" | "ver
     dryRun: false,
     force: false,
     verify: false,
+    json: false,
+    verbose: false,
+  },
+  detect: {
+    cwd: process.cwd(),
     json: false,
     verbose: false,
   },
@@ -342,10 +361,10 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
         "explain requires exactly one path (for example: explain /docs/missing).",
       );
     }
-  } else if (rest.length > (command === "init" ? 1 : 0)) {
+  } else if (rest.length > (command === "init" || command === "detect" ? 1 : 0)) {
     throw new UsageError(
-      command === "init"
-        ? "init accepts at most one directory."
+      command === "init" || command === "detect"
+        ? `${command} accepts at most one directory.`
         : `${command} does not accept positional arguments.`,
     );
   }
@@ -477,6 +496,23 @@ export const parseCliArgs = (argv: string[]): ParsedCli => {
   const cwdOption = valueOf(values, "cwd");
   if (cwdOption !== undefined && rest.length > 0) {
     throw new UsageError("Pass either --cwd or a directory, not both.");
+  }
+
+  if (command === "detect") {
+    return {
+      ...blank(),
+      command,
+      help: false,
+      version: false,
+      json,
+      verbose,
+      detect: {
+        cwd: cwdOption ?? rest[0] ?? process.cwd(),
+        framework: framework as FrameworkId | undefined,
+        json,
+        verbose,
+      },
+    };
   }
 
   return {

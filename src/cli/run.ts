@@ -1,5 +1,6 @@
 import { parseCliArgs, UsageError } from "./args";
 import { runCheck } from "./check";
+import { runDetect } from "./detect";
 import { runCi, runDoctor } from "./doctor";
 import { helpText, versionText } from "./help";
 import { runInit } from "./init";
@@ -59,6 +60,7 @@ export const runCli = async (argv: string[], overrides: Partial<CliIO> = {}): Pr
     if (parsed.command === "doctor") return await runDoctor(parsed.doctor, io);
     if (parsed.command === "ci") return await runCi(parsed.ci, io);
     if (parsed.command === "init") return await runInit(parsed.init, io);
+    if (parsed.command === "detect") return await runDetect(parsed.detect, io);
     if (parsed.command === "report") return await runReport(parsed.report, io);
     if (parsed.command === "explain") return await runExplain(parsed.explain, io);
     return await runMock(parsed.mock, io);

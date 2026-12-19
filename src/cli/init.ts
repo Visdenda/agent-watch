@@ -1,7 +1,15 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, resolve, sep } from "node:path";
 
 import { doctorHuman, runDoctorChecks } from "./doctor";
+import {
+  PACKAGE_NAME,
+  dependenciesOf,
+  detectProject,
+  labelFor,
+  majorOf,
+  readPackageJsonAt,
+} from "./profile";
 import type {
   CliIO,
   FrameworkId,
@@ -12,7 +20,6 @@ import type {
   WorkerEntry,
 } from "./types";
 
-const PACKAGE_NAME = "@visdenda/agent-watch";
 const TOKEN_ENV = "VISDENDA_TOKEN";
 const TOKEN_PLACEHOLDER = "vdc_your_token";
 /** 控制台里站点令牌的位置（导航 2026-11 改为 Signals → Traffic）。 */
@@ -20,49 +27,7 @@ const TOKEN_PATH = "Signals → Traffic";
 const MARKER_START = "// agent-watch:start";
 const MARKER_END = "// agent-watch:end";
 
-/** wrangler 配置按这个顺序读；只认第一个存在的文件。 */
-const WRANGLER_CONFIGS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] as const;
-/** `main` 落在这些目录时是 adapter/构建生成的入口，不是用户自己的 Worker。 */
-const GENERATED_ENTRY_DIRS = [
-  "dist",
-  "build",
-  ".output",
-  ".open-next",
-  ".next",
-  ".vercel",
-  ".wrangler",
-  "node_modules",
-] as const;
-
 type PackageManager = ProjectDetection["packageManager"];
-
-type PackageJson = {
-  packageManager?: unknown;
-  dependencies?: Record<string, unknown>;
-  devDependencies?: Record<string, unknown>;
-};
-
-type FrameworkMatch = {
-  framework: FrameworkId;
-  version: string | null;
-  reason: string;
-};
-
-const FRAMEWORK_LABELS: Record<FrameworkId, string> = {
-  workers: "Cloudflare Workers",
-  next: "Next.js",
-  astro: "Astro",
-  sveltekit: "SvelteKit",
-  nuxt: "Nuxt",
-  "react-router": "React Router",
-  hono: "Hono",
-  express: "Express",
-  fastify: "Fastify",
-  koa: "Koa",
-  bun: "Bun",
-  deno: "Deno",
-  manual: "Unknown project",
-};
 
 const INSTALL_COMMANDS: Record<PackageManager, string> = {
   npm: `npm install ${PACKAGE_NAME}`,
@@ -88,288 +53,6 @@ const errorCode = (error: unknown): string | null =>
 const isMissing = (error: unknown): boolean => {
   const code = errorCode(error);
   return code === "ENOENT" || code === "ENOTDIR";
-};
-
-const readText = async (path: string): Promise<string | null> => {
-  try {
-    return await readFile(path, "utf8");
-  } catch {
-    return null;
-  }
-};
-
-const pathExists = async (path: string): Promise<boolean> => {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/** 缺失/不可读的 package.json 不是错误：项目可以完全手动接线。 */
-const readPackageJsonAt = async (
-  dir: string,
-): Promise<{ pkg: PackageJson | null; problem: string | null }> => {
-  const text = await readText(join(dir, "package.json"));
-  if (text === null) return { pkg: null, problem: "package.json not found" };
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (!isObject(parsed)) return { pkg: null, problem: "package.json is not an object" };
-    return { pkg: parsed as PackageJson, problem: null };
-  } catch {
-    return { pkg: null, problem: "package.json is not valid JSON" };
-  }
-};
-
-/** dependencies 优先于 devDependencies：同名时保留第一条。 */
-const dependenciesOf = (pkg: PackageJson | null): Map<string, string> => {
-  const dependencies = new Map<string, string>();
-  if (pkg === null) return dependencies;
-  for (const field of [pkg.dependencies, pkg.devDependencies]) {
-    if (!isObject(field)) continue;
-    for (const [name, raw] of Object.entries(field)) {
-      if (dependencies.has(name)) continue;
-      dependencies.set(name, typeof raw === "string" ? raw : "");
-    }
-  }
-  return dependencies;
-};
-
-const isPackageManager = (value: string): value is PackageManager =>
-  value === "npm" || value === "pnpm" || value === "yarn" || value === "bun" || value === "deno";
-
-/**
- * packageManager 字段优先，其次按锁文件出现顺序；都没有时回落到 npm。
- * 顺序是规格的一部分：bun 在 deno 之前，package-lock.json 最后。
- *
- * monorepo 的子目录（如 apps/site）通常没有自己的锁文件，所以向上找到仓库根：
- * 每层先看 packageManager，再看锁文件，最近的一层胜出；遇到含 .git 的目录后停止。
- */
-const detectPackageManager = async (
-  root: string,
-  pkg: PackageJson | null,
-  reasons: string[],
-): Promise<PackageManager> => {
-  const lockfiles: ReadonlyArray<readonly [string, PackageManager]> = [
-    ["pnpm-lock.yaml", "pnpm"],
-    ["pnpm-workspace.yaml", "pnpm"],
-    ["yarn.lock", "yarn"],
-    ["bun.lockb", "bun"],
-    ["bun.lock", "bun"],
-    ["deno.lock", "deno"],
-    ["package-lock.json", "npm"],
-  ];
-
-  let dir = root;
-  let depth = 0;
-  while (depth < 10) {
-    const candidate = depth === 0 ? pkg : (await readPackageJsonAt(dir)).pkg;
-    const declared =
-      typeof candidate?.packageManager === "string" ? candidate.packageManager : null;
-    const where = depth === 0 ? "" : " (workspace root)";
-    if (declared !== null) {
-      const name = declared.split("@")[0]?.trim() ?? "";
-      if (isPackageManager(name)) {
-        reasons.push(`packageManager ${declared}${where}`);
-        return name;
-      }
-      reasons.push(`unrecognized packageManager ${declared}${where}`);
-    }
-
-    for (const [file, manager] of lockfiles) {
-      if (await pathExists(join(dir, file))) {
-        reasons.push(`${file}${where}`);
-        return manager;
-      }
-    }
-
-    if (await pathExists(join(dir, ".git"))) break;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-    depth += 1;
-  }
-
-  reasons.push("no package manager or lockfile found; defaulting to npm");
-  return "npm";
-};
-
-const majorOf = (version: string | null): number | null => {
-  if (version === null) return null;
-  const match = /(\d+)/.exec(version);
-  return match === null ? null : Number(match[1]);
-};
-
-const labelFor = (framework: FrameworkId, version: string | null): string => {
-  const name = FRAMEWORK_LABELS[framework];
-  if (
-    framework === "workers" ||
-    framework === "bun" ||
-    framework === "deno" ||
-    framework === "manual"
-  ) {
-    return name;
-  }
-  const major = majorOf(version);
-  return major === null ? name : `${name} ${major}`;
-};
-
-const frameworkMatch = (
-  dependencies: Map<string, string>,
-  name: string,
-  framework: FrameworkId,
-): FrameworkMatch | null => {
-  if (!dependencies.has(name)) return null;
-  const version = dependencies.get(name) ?? "";
-  return {
-    framework,
-    version: version.length === 0 ? null : version,
-    reason: version.length === 0 ? `dependency ${name}` : `dependency ${name}@${version}`,
-  };
-};
-
-/** 第一个匹配的框架胜出；文件类证据只用于 Workers / Bun / Deno。 */
-type FrameworkDetection = {
-  match: FrameworkMatch;
-  workerEntry: WorkerEntry | null;
-};
-
-const isGeneratedEntry = (path: string): boolean => {
-  const normalized = path.replace(/\\/g, "/");
-  if (normalized.includes("_worker")) return true;
-  return GENERATED_ENTRY_DIRS.some((dir) => normalized === dir || normalized.startsWith(`${dir}/`));
-};
-
-/**
- * wrangler `main` 指向用户自己的源文件时，这个入口包住整个应用。
- * 生成物（dist/_worker.js、.open-next/...、.wrangler/...）不算：那不是用户能改的入口。
- */
-const detectWorkerEntry = async (root: string): Promise<WorkerEntry | null> => {
-  for (const config of WRANGLER_CONFIGS) {
-    const text = await readText(join(root, config));
-    if (text === null) continue;
-    const rawMain = config.endsWith(".toml")
-      ? /^\s*main\s*=\s*"([^"]+)"/m.exec(text)?.[1]
-      : /"main"\s*:\s*"([^"]+)"/.exec(text)?.[1];
-    const main = rawMain?.trim();
-    if (!main) return null;
-    const path = main.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (isGeneratedEntry(path)) return null;
-    if (!(await pathExists(join(root, path)))) return null;
-    const source = (await readText(join(root, path))) ?? "";
-    return { config, path, wired: source.includes(PACKAGE_NAME) };
-  }
-  return null;
-};
-
-const detectFramework = async (
-  root: string,
-  dependencies: Map<string, string>,
-  packageManager: PackageManager,
-): Promise<FrameworkDetection> => {
-  const orderedDependencies: ReadonlyArray<readonly [string, FrameworkId]> = [
-    ["next", "next"],
-    ["astro", "astro"],
-    ["@sveltejs/kit", "sveltekit"],
-    ["nuxt", "nuxt"],
-    ["react-router", "react-router"],
-    ["@react-router/dev", "react-router"],
-    ["hono", "hono"],
-    ["express", "express"],
-    ["fastify", "fastify"],
-    ["koa", "koa"],
-    ["wrangler", "workers"],
-    ["@cloudflare/workers-types", "workers"],
-  ];
-  let match: FrameworkMatch | null = null;
-  for (const [name, framework] of orderedDependencies) {
-    match = frameworkMatch(dependencies, name, framework);
-    if (match !== null) break;
-  }
-
-  const workerEntry = await detectWorkerEntry(root);
-
-  // Astro on Cloudflare with a user-owned Worker entry: the entry sees /v1, /api and
-  // cached HTML that Astro middleware never sees, and wiring both counts twice.
-  if (
-    match !== null &&
-    workerEntry !== null &&
-    match.framework === "astro" &&
-    dependencies.has("@astrojs/cloudflare")
-  ) {
-    return {
-      workerEntry,
-      match: {
-        framework: "workers",
-        version: null,
-        reason: `${workerEntry.config} main ${workerEntry.path}: the Worker entry wraps the Astro handler; report there instead of adding middleware`,
-      },
-    };
-  }
-
-  if (match !== null) return { match, workerEntry };
-
-  for (const file of ["wrangler.jsonc", "wrangler.toml", "wrangler.json"]) {
-    if (await pathExists(join(root, file))) {
-      return { match: { framework: "workers", version: null, reason: file }, workerEntry };
-    }
-  }
-
-  for (const file of ["bun.lockb", "bun.lock"]) {
-    if (await pathExists(join(root, file))) {
-      return { match: { framework: "bun", version: null, reason: file }, workerEntry };
-    }
-  }
-  if (packageManager === "bun") {
-    return { match: { framework: "bun", version: null, reason: "Bun-only project" }, workerEntry };
-  }
-
-  for (const file of ["deno.json", "deno.jsonc", "deno.lock"]) {
-    if (await pathExists(join(root, file))) {
-      return { match: { framework: "deno", version: null, reason: file }, workerEntry };
-    }
-  }
-
-  return {
-    workerEntry,
-    match: {
-      framework: "manual",
-      version: null,
-      reason: "no framework dependency or config file matched",
-    },
-  };
-};
-
-export const detectProject = async (root: string): Promise<ProjectDetection> => {
-  const reasons: string[] = [];
-  try {
-    const { pkg, problem } = await readPackageJsonAt(root);
-    if (problem !== null) reasons.push(problem);
-    const packageManager = await detectPackageManager(root, pkg, reasons);
-    const { match, workerEntry } = await detectFramework(root, dependenciesOf(pkg), packageManager);
-    if (!reasons.includes(match.reason)) reasons.push(match.reason);
-    return {
-      root,
-      framework: match.framework,
-      label: labelFor(match.framework, match.version),
-      version: match.version,
-      packageManager,
-      reasons,
-      workerEntry,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      root,
-      framework: "manual",
-      label: FRAMEWORK_LABELS.manual,
-      version: null,
-      packageManager: "npm",
-      reasons: [...reasons, `detection failed: ${message}`],
-      workerEntry: null,
-    };
-  }
 };
 
 const markerBlock = (snippet: string): string => `${MARKER_START}\n${snippet}\n${MARKER_END}\n`;
@@ -669,7 +352,7 @@ const tokenStep = (framework: FrameworkId): string => {
   if (framework === "hono") {
     return `Get the site token from ${TOKEN_PATH}, then replace ${TOKEN_PLACEHOLDER} in the generated helper (or read it from your runtime env before calling contextMiddleware); never commit the token.`;
   }
-  if (framework !== "manual") {
+  if (framework !== "manual" && framework !== "vite") {
     return `Get the site token from ${TOKEN_PATH}, then set ${TOKEN_ENV} in your environment or secret store; the generated code reads it and falls back to ${TOKEN_PLACEHOLDER} only when it is absent (never commit the token).`;
   }
   return `Get the site token from ${TOKEN_PATH}, then replace ${TOKEN_PLACEHOLDER} in the generated code or snippet; never commit it.`;
@@ -698,6 +381,8 @@ const wiringStep = (framework: FrameworkId, entry: WorkerEntry | null): string |
       return `Add this middleware to app/root.tsx (React Router 7.9+ with future.v8_middleware):\n${REACT_ROUTER_WIRING}`;
     case "manual":
       return `Wire the probe manually with createAgentWatch:\n${MANUAL_WIRING}`;
+    case "vite":
+      return `Vite builds have no server hook by default; wire the probe manually in your preview/server entry or an edge observer:\n${MANUAL_WIRING}`;
     default:
       return null;
   }
@@ -815,7 +500,7 @@ export const buildInitPlan = async (
   const visibility: InitPlan["visibility"] =
     framework === "next" || framework === "nuxt"
       ? "request-only"
-      : framework === "manual"
+      : framework === "manual" || framework === "vite"
         ? "none"
         : "status";
 
@@ -858,7 +543,7 @@ export const buildInitPlan = async (
   const plannedText = [...files.map((file) => file.content ?? ""), ...steps].join("\n");
   if (plannedText.includes(TOKEN_PLACEHOLDER)) {
     warnings.push(
-      framework === "manual" || framework === "hono"
+      framework === "manual" || framework === "hono" || framework === "vite"
         ? `Generated code contains the placeholder token ${TOKEN_PLACEHOLDER}; replace it with your site token before deploying.`
         : `Generated code falls back to the placeholder token ${TOKEN_PLACEHOLDER} when ${TOKEN_ENV} is absent; set ${TOKEN_ENV} (or replace the placeholder) before deploying.`,
     );

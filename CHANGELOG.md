@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.11.0 — 2026-12-19
+
+### Changed
+
+- `detect --json` now emits dynamic route pattern params with `:slug` (e.g. `/blog/:slug`) so
+  CLI output matches the backend GitHub analyzer and `ArticleStructureProfile` contract.
+- `agentWatch.installed` now means `@visdenda/agent-watch` is declared **and** wired (probe import
+  or Markdown negotiation detected). A repo with only the dependency declared reports
+  `installed: false`, so the console/backend generates the independent wiring PR instead of
+  treating the missing wiring as installed; `version` still reflects the declared dependency.
+  Wiring PRs install the matching `^0.11.0` range from the shared contract constant.
+- Additive accuracy only: zero runtime dependencies, exports and wire protocol unchanged.
+
+## 0.10.0 — 2026-12-18
+
+### Added
+
+- **`detect [dir] [--json]`.** Read-only project detection command printing the canonical
+  `ProjectProfile` (`framework`, `frameworkVersion`, `router`, `entry`, `packageManager`,
+  `agentWatch { installed, version, probePath, markdownNegotiation }`, `markdownNegotiation`,
+  `contentConventions { contentRoot, routePattern, fileExtensions, frontmatterFields,
+  usesDataArray, imagePathPattern }`, `confidence`, `reasons`, `detectedAt`). The JSON shape
+  matches `projectProfileSchema` in the Visdenda contracts and is shared with the backend GitHub
+  repository analyzer. `--framework` overrides detection like `init`; invalid directories exit `2`
+  with a clean one-line error.
+- **Shared ProjectProfile detector.** `detectProjectProfile(root)` (exported from the CLI module;
+  type-only `ProjectProfile` types also exported from the root and CLI entries) and the existing
+  `detectProject` (used by `init`/`doctor`) now run the same analysis, so framework detection
+  cannot drift between commands. Content conventions are detected with a bounded, read-only scan
+  (file/directory/byte limits; ignores `node_modules`, `.git`, `dist`, `build` and other build
+  output): Markdown/MDX files, frontmatter keys, route pattern, image directory pattern and
+  data-array content (`export const posts = [...]`, `articles`, …).
+- **`vite` framework detection.** `vite` is accepted by `--framework` and detected from a direct
+  `vite` dependency (after the framework adapters and Workers), aligning the CLI framework list
+  with the contracts. `init` treats it as a manual/edge wiring plan.
+
+### Changed
+
+- `packageManager` in `ProjectProfile` is `unknown` when no `packageManager` field or lockfile is
+  found; `init`/`detectProject` keep the existing `npm` fallback for their install command.
+- `agent-watch detect` (and `init`) now export `ProjectProfile` types from the root entry as
+  type-only declarations; library runtime exports and the wire protocol are unchanged.
+- The tarball hard cap moves from 76 KB to 88 KB to cover `detect`/`ProjectProfile` and the
+  shared detector in `dist/cli.mjs`; the publish gate still fails on runaway growth.
+
+### Docs
+
+- README documents `detect --json`, the `ProjectProfile` JSON example and field semantics, and
+  adds a 0.10.x compatibility-table row.
+
 ## 0.9.0 — 2026-12-14
 
 ### Added

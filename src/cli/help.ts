@@ -17,6 +17,7 @@ Install, verify and mock the Visdenda crawler probe, and read crawler reports.
 
 Commands:
   init [dir]        Detect the framework, write the probe wiring, print the token step
+  detect [dir]      Detect framework, content conventions and wiring as a ProjectProfile
   check             Verify a site token against the collector
   doctor            Check project wiring, the token, the collector and probe delivery
   ci                Non-interactive doctor for CI (--url, --token and --endpoint required)
@@ -45,6 +46,7 @@ Verification:
 
 Examples:
   npx @visdenda/agent-watch init
+  npx @visdenda/agent-watch detect --json
   npx @visdenda/agent-watch check --token vdc_...
   npx @visdenda/agent-watch doctor --token vdc_...
   npx @visdenda/agent-watch mock --port 4319
@@ -61,7 +63,7 @@ needs a human (the site token and, for some frameworks, one import line).
 
 Options:
       --framework <name>  Override detection: workers, next, astro, sveltekit, nuxt,
-                          react-router, hono, express, fastify, koa, bun, deno, manual
+                          react-router, hono, express, fastify, koa, bun, deno, vite, manual
       --cwd <dir>         Project directory (default: current directory)
       --endpoint <url>    Point the generated wiring at a self-hosted collector
                           (default: the hosted collector)
@@ -87,6 +89,31 @@ Examples:
   VISDENDA_TOKEN=vdc_... npx @visdenda/agent-watch init --verify
 
 Docs: ${DOCS_URL}#probe-cli-init
+`;
+
+const DETECT_HELP = `agent-watch detect [dir] [options]
+
+Detect a project's framework, router, entry, package manager, content conventions
+and agent-watch wiring, and print the canonical ProjectProfile. Read-only: no files
+are written and no network requests are made.
+
+Options:
+      --cwd <dir>         Project directory (default: current directory)
+      --framework <name>  Override detected framework: workers, next, astro, sveltekit, nuxt,
+                          react-router, hono, express, fastify, koa, bun, deno, vite, manual
+      --json              Print one JSON document matching projectProfileSchema
+      --verbose           Print the root and detection reasons to stderr
+
+Exit codes:
+  0  detection succeeded
+  2  usage error or directory not found
+
+Examples:
+  npx @visdenda/agent-watch detect
+  npx @visdenda/agent-watch detect --json
+  npx @visdenda/agent-watch detect ./app --framework next --json
+
+Docs: ${DOCS_URL}#probe-cli-detect
 `;
 
 const DOCTOR_HELP = `agent-watch doctor [options]
@@ -276,10 +303,20 @@ Examples:
 Docs: ${DOCS_URL}#probe-cli-explain
 `;
 
-export type HelpTopic = "init" | "check" | "doctor" | "ci" | "mock" | "report" | "explain" | "help";
+export type HelpTopic =
+  | "init"
+  | "detect"
+  | "check"
+  | "doctor"
+  | "ci"
+  | "mock"
+  | "report"
+  | "explain"
+  | "help";
 
 export const helpText = (topic: HelpTopic = "help"): string => {
   if (topic === "init") return INIT_HELP;
+  if (topic === "detect") return DETECT_HELP;
   if (topic === "check") return CHECK_HELP;
   if (topic === "doctor") return DOCTOR_HELP;
   if (topic === "ci") return CI_HELP;
